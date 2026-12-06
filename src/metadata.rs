@@ -1595,6 +1595,26 @@ pub type PackageMetadata = Arena;
 /// - `import-hashes`: List of (interface_name, hash) pairs
 /// - `export-hashes`: List of (interface_name, hash) pairs
 pub fn encode_metadata_with_hashes(arena: &Arena) -> Result<Vec<u8>, MetadataError> {
+    encode_metadata_with_given_hashes(
+        arena,
+        &compute_interface_hashes(arena, "imports"),
+        &compute_interface_hashes(arena, "exports"),
+    )
+}
+
+/// [`encode_metadata_with_hashes`] with the interface hashes given, not computed.
+///
+/// The metadata carries function signatures, whose named types are refs, and each
+/// interface's hash; it does not carry the type definitions the hashes were computed
+/// with. So an arena decoded from metadata can't recompute them: a ref it can't resolve
+/// hashes differently, and the handler a host matches it against would refuse it. A
+/// rewrite of decoded metadata (compose stripping an internalized import) keeps the
+/// hashes it decoded.
+pub fn encode_metadata_with_given_hashes(
+    arena: &Arena,
+    import_hashes: &[InterfaceHash],
+    export_hashes: &[InterfaceHash],
+) -> Result<Vec<u8>, MetadataError> {
     let mut imports = Vec::new();
     let mut exports = Vec::new();
 
@@ -1618,10 +1638,6 @@ pub fn encode_metadata_with_hashes(arena: &Arena) -> Result<Vec<u8>, MetadataErr
             _ => {}
         }
     }
-
-    // Compute interface hashes
-    let import_hashes = compute_interface_hashes(arena, "imports");
-    let export_hashes = compute_interface_hashes(arena, "exports");
 
     let record = Value::Record {
         type_name: "PackageMetadata".to_string(),

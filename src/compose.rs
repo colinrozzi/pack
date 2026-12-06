@@ -627,7 +627,8 @@ fn strip_internalized_imports_from_metadata(
     };
 
     // Decode the current metadata, strip the named interfaces from imports, and
-    // re-encode (hashes recomputed from the surviving arena).
+    // re-encode with the surviving interfaces' hashes as decoded: the metadata has no
+    // type definitions to recompute them from (encode_metadata_with_given_hashes).
     let new_cgrf = {
         let seg = module.data.get(data_id);
         if seg.value.len() < rel + old_len {
@@ -641,8 +642,13 @@ fn strip_internalized_imports_from_metadata(
         let mut meta = crate::metadata::decode_metadata_with_hashes(meta_bytes)
             .map_err(|e| anyhow!("decoding entry `__pack_types` metadata: {e}"))?;
         remove_import_interfaces(&mut meta.arena, interfaces);
-        crate::metadata::encode_metadata_with_hashes(&meta.arena)
-            .map_err(|e| anyhow!("re-encoding stripped entry metadata: {e}"))?
+        meta.import_hashes.retain(|h| !interfaces.contains(&h.name));
+        crate::metadata::encode_metadata_with_given_hashes(
+            &meta.arena,
+            &meta.import_hashes,
+            &meta.export_hashes,
+        )
+        .map_err(|e| anyhow!("re-encoding stripped entry metadata: {e}"))?
     };
 
     let new_len = new_cgrf.len();
@@ -1578,6 +1584,70 @@ fn strip_scoped_exports(
 
 #[cfg(test)]
 mod generic_link_tests {
+    /// Stripping an internalized interface keeps every other interface's hash as the
+    /// entry carried it. The metadata has no type definitions, so a surviving interface
+    /// that uses a named type would hash differently if recomputed, and the host would
+    /// refuse the composite (experiment 0305: theater:simple/filesystem and podman in
+    /// the Wisp actor, composed with granite-crypto).
+    #[test]
+    fn stripping_an_import_keeps_the_other_interfaces_hashes() {
+        use crate::metadata::{
+            decode_metadata_with_hashes, encode_metadata_with_hashes, find_cgrf_metadata,
+        };
+        use crate::types::{Arena, Field, Function, Param, Type, TypeDef};
+
+        let mut fs = Arena::new("host:fs");
+        fs.add_type(TypeDef::record("info", vec![Field::new("size", Type::U64)]));
+        fs.add_function(Function::with_signature(
+            "stat",
+            vec![Param::new("path", Type::String)],
+            vec![Type::named("info")],
+        ));
+        let mut gone = Arena::new("host:gone");
+        gone.add_function(Function::with_signature("ping", vec![], vec![]));
+        let mut imports = Arena::new("imports");
+        imports.add_child(fs);
+        imports.add_child(gone);
+        let mut package = Arena::new("package");
+        package.add_child(imports);
+        let cgrf = encode_metadata_with_hashes(&package).unwrap();
+        let before = decode_metadata_with_hashes(&cgrf).unwrap();
+
+        // the entry: its metadata at 1024, and __pack_types answering [1024, len]
+        let data: String = cgrf.iter().map(|b| format!("\\{b:02x}")).collect();
+        let entry = wat::parse_str(format!(
+            r#"(module
+                 (memory (export "memory") 1)
+                 (data (i32.const 1024) "{data}")
+                 (func (export "__pack_types") (param i32 i32 i32 i32) (result i32)
+                   (i32.store (local.get 2) (i32.const 1024))
+                   (i32.store (local.get 3) (i32.const {len}))
+                   (i32.const 0)))"#,
+            len = cgrf.len()
+        ))
+        .unwrap();
+
+        let stripped =
+            super::strip_internalized_imports_from_metadata(&entry, &["host:gone".to_string()])
+                .unwrap();
+        let after =
+            decode_metadata_with_hashes(&find_cgrf_metadata(&stripped).unwrap().unwrap()).unwrap();
+        let fs_hash = |m: &crate::metadata::MetadataWithHashes| {
+            m.import_hashes
+                .iter()
+                .find(|h| h.name == "host:fs")
+                .map(|h| h.hash)
+        };
+        assert_eq!(after.import_hashes.len(), 1, "host:gone is stripped");
+        assert_eq!(fs_hash(&after), fs_hash(&before), "host:fs keeps its hash");
+
+        // why: recomputed from the decoded arena (no `info` definition), it differs
+        let recomputed =
+            decode_metadata_with_hashes(&encode_metadata_with_hashes(&before.arena).unwrap())
+                .unwrap();
+        assert_ne!(fs_hash(&recomputed), fs_hash(&before));
+    }
+
     /// A component that uses bulk memory and tail calls, as Granite-compiled and Rust
     /// ones do, merges: wasm-merge gets exactly MERGE_FEATURES (experiment 0305).
     /// With only multi-memory enabled, this failed validation on memory.copy.
