@@ -720,12 +720,7 @@ pub fn decode_metadata(bytes: &[u8]) -> Result<Arena, MetadataError> {
 
             if !imports.is_empty() {
                 let mut import_arena = Arena::new("imports");
-                let mut by_interface: std::collections::HashMap<String, Vec<Function>> =
-                    std::collections::HashMap::new();
-                for (interface, func) in imports {
-                    by_interface.entry(interface).or_default().push(func);
-                }
-                for (interface_name, funcs) in by_interface {
+                for (interface_name, funcs) in group_by_interface(imports) {
                     let mut interface_arena = Arena::new(interface_name);
                     for func in funcs {
                         interface_arena.add_function(func);
@@ -737,12 +732,7 @@ pub fn decode_metadata(bytes: &[u8]) -> Result<Arena, MetadataError> {
 
             if !exports.is_empty() {
                 let mut export_arena = Arena::new("exports");
-                let mut by_interface: std::collections::HashMap<String, Vec<Function>> =
-                    std::collections::HashMap::new();
-                for (interface, func) in exports {
-                    by_interface.entry(interface).or_default().push(func);
-                }
-                for (interface_name, funcs) in by_interface {
+                for (interface_name, funcs) in group_by_interface(exports) {
                     let mut interface_arena = Arena::new(interface_name);
                     for func in funcs {
                         interface_arena.add_function(func);
@@ -795,12 +785,7 @@ pub fn decode_metadata_with_hashes(bytes: &[u8]) -> Result<MetadataWithHashes, M
 
             if !imports.is_empty() {
                 let mut import_arena = Arena::new("imports");
-                let mut by_interface: std::collections::HashMap<String, Vec<Function>> =
-                    std::collections::HashMap::new();
-                for (interface, func) in imports {
-                    by_interface.entry(interface).or_default().push(func);
-                }
-                for (interface_name, funcs) in by_interface {
+                for (interface_name, funcs) in group_by_interface(imports) {
                     let mut interface_arena = Arena::new(interface_name);
                     for func in funcs {
                         interface_arena.add_function(func);
@@ -812,12 +797,7 @@ pub fn decode_metadata_with_hashes(bytes: &[u8]) -> Result<MetadataWithHashes, M
 
             if !exports.is_empty() {
                 let mut export_arena = Arena::new("exports");
-                let mut by_interface: std::collections::HashMap<String, Vec<Function>> =
-                    std::collections::HashMap::new();
-                for (interface, func) in exports {
-                    by_interface.entry(interface).or_default().push(func);
-                }
-                for (interface_name, funcs) in by_interface {
+                for (interface_name, funcs) in group_by_interface(exports) {
                     let mut interface_arena = Arena::new(interface_name);
                     for func in funcs {
                         interface_arena.add_function(func);
@@ -837,6 +817,20 @@ pub fn decode_metadata_with_hashes(bytes: &[u8]) -> Result<MetadataWithHashes, M
             "expected record at top level".into(),
         )),
     }
+}
+
+/// Signatures grouped by interface, interfaces in the order they first appear (the
+/// order the encoder wrote them), so decoding and re-encoding metadata gives the same
+/// bytes on every run; a hash map's order changes from process to process.
+fn group_by_interface(sigs: Vec<(String, Function)>) -> Vec<(String, Vec<Function>)> {
+    let mut groups: Vec<(String, Vec<Function>)> = Vec::new();
+    for (interface, func) in sigs {
+        match groups.iter_mut().find(|(name, _)| *name == interface) {
+            Some((_, funcs)) => funcs.push(func),
+            None => groups.push((interface, vec![func])),
+        }
+    }
+    groups
 }
 
 /// Decode a list of interface hashes.
@@ -2289,6 +2283,39 @@ mod tests {
             compute_interface_hash(&interface1),
             compute_interface_hash(&interface2)
         );
+    }
+
+    /// Decoding metadata and encoding it again with the decoded hashes gives the same
+    /// bytes, every run: interfaces keep their order (compose rewrites an entry's
+    /// metadata this way, and a build must be reproducible; experiment 0305).
+    #[test]
+    fn decoded_metadata_re_encodes_to_the_same_bytes() {
+        let mut imports = Arena::new("imports");
+        let mut exports = Arena::new("exports");
+        for name in ["e:one", "a:two", "d:three", "b:four", "c:five", "f:six"] {
+            for (section, ty) in [(&mut imports, Type::String), (&mut exports, Type::U32)] {
+                let mut interface = Arena::new(name);
+                interface.add_function(Function::with_signature(
+                    "f",
+                    vec![Param::new("x", ty.clone())],
+                    vec![ty.clone()],
+                ));
+                interface.add_function(Function::with_signature("g", vec![], vec![ty]));
+                section.add_child(interface);
+            }
+        }
+        let mut arena = Arena::new("package");
+        arena.add_child(imports);
+        arena.add_child(exports);
+        let bytes = encode_metadata_with_hashes(&arena).unwrap();
+        let decoded = decode_metadata_with_hashes(&bytes).unwrap();
+        let again = encode_metadata_with_given_hashes(
+            &decoded.arena,
+            &decoded.import_hashes,
+            &decoded.export_hashes,
+        )
+        .unwrap();
+        assert_eq!(again, bytes);
     }
 
     #[test]
