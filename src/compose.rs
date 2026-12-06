@@ -14,7 +14,7 @@
 //!
 //! # How it works
 //!
-//! `wasm-merge --enable-multimemory` does the module merge: with the entry module
+//! `wasm-merge` (with [`MERGE_FEATURES`]) does the module merge: with the entry module
 //! placed FIRST it becomes memory 0 (its exports stay canonical: `memory`,
 //! `__pack_alloc`, `__pack_free`, its pact functions — that is what theater
 //! loads). Each subsequent component is placed under a unique merge name and gets
@@ -760,7 +760,7 @@ fn rename_component_exports(component_wasm: &[u8], component: &str) -> Result<Ve
     Ok(module.emit_wasm())
 }
 
-/// Shell out to `wasm-merge --enable-multimemory`, writing inputs to temp files.
+/// Shell out to `wasm-merge` with [`MERGE_FEATURES`], writing inputs to temp files.
 /// `inputs` are `(merge_name, wasm)` in order; the FIRST becomes memory 0.
 fn merge_multimemory(inputs: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     let dir = std::env::temp_dir();
@@ -807,7 +807,18 @@ fn merge_multimemory(inputs: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     Ok(merged)
 }
 
-/// Invoke `wasm-merge <in0> <name0> <in1> <name1> … -o <out> --enable-multimemory`.
+/// The wasm features `wasm-merge` validates and merges with: multi-memory (the composite
+/// has one memory per component), and the two that compiled components use: bulk memory
+/// (`memory.copy`, Granite and Rust both emit it) and tail calls (Granite's loops are
+/// `return_call`). Exactly these, so nothing else is enabled silently; a component
+/// that needs another feature fails validation, naming it.
+const MERGE_FEATURES: &[&str] = &[
+    "--enable-multimemory",
+    "--enable-bulk-memory",
+    "--enable-tail-call",
+];
+
+/// Invoke `wasm-merge <in0> <name0> <in1> <name1> … -o <out>` with [`MERGE_FEATURES`].
 ///
 /// Tries a bare `wasm-merge` first; if that isn't on PATH, retries through
 /// `nix shell nixpkgs#binaryen -c wasm-merge ...` so the transform works in the
@@ -828,7 +839,7 @@ fn run_wasm_merge(
         }
         v.push("-o".to_string());
         v.push(out.display().to_string());
-        v.push("--enable-multimemory".to_string());
+        v.extend(MERGE_FEATURES.iter().map(|f| f.to_string()));
         v
     };
 
@@ -1567,6 +1578,39 @@ fn strip_scoped_exports(
 
 #[cfg(test)]
 mod generic_link_tests {
+    /// A component that uses bulk memory and tail calls, as Granite-compiled and Rust
+    /// ones do, merges: wasm-merge gets exactly MERGE_FEATURES (experiment 0305).
+    /// With only multi-memory enabled, this failed validation on memory.copy.
+    #[test]
+    fn components_using_bulk_memory_and_tail_calls_merge() {
+        let uses_both = wat::parse_str(
+            r#"(module
+                 (memory (export "memory") 1)
+                 (func $copy (param i32 i32 i32) (memory.copy (local.get 0) (local.get 1) (local.get 2)))
+                 (func $loop (export "loop") (param i32) (result i32)
+                   (if (result i32) (i32.eqz (local.get 0))
+                     (then (i32.const 0))
+                     (else (return_call $loop (i32.sub (local.get 0) (i32.const 1)))))))"#,
+        )
+        .unwrap();
+        let plain = wat::parse_str(r#"(module (memory (export "lib_memory") 1))"#).unwrap();
+        let merged = super::merge_multimemory(&[("app".into(), uses_both), ("lib".into(), plain)])
+            .expect("wasm-merge validates bulk memory and tail calls");
+        assert!(!merged.is_empty());
+        for feature in [
+            "--enable-multimemory",
+            "--enable-bulk-memory",
+            "--enable-tail-call",
+        ] {
+            assert!(super::MERGE_FEATURES.contains(&feature), "{feature}");
+        }
+        assert_eq!(
+            super::MERGE_FEATURES.len(),
+            3,
+            "nothing else enabled silently"
+        );
+    }
+
     use super::{interface_arena, reconcile_generic_link};
     use crate::metadata::MetadataWithHashes;
     use crate::types::{Arena, Function, Param, Type, TypeParam};
