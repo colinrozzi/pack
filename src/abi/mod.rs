@@ -1037,8 +1037,14 @@ fn decode_value(
             "Value nested too deeply",
         )));
     }
-    if let Some(value) = cache.get(&index) {
-        return Ok(value.clone());
+    // Every node is cached once decoded, so finding one here means a second
+    // reference to it: a shared node. Cloning shared values lets a graph of N
+    // nodes describe a value of 2^N, so they are refused, as packr-abi's
+    // `decode` refuses them (0321).
+    if cache.contains_key(&index) {
+        return Err(AbiError::InvalidEncoding(String::from(
+            "A node is referenced more than once",
+        )));
     }
 
     if !visiting.insert(index) {

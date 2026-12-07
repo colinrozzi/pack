@@ -195,6 +195,11 @@ const MAGIC: u32 = u32::from_le_bytes(*b"CGRF");
 /// Measured 2026-12-06: a level takes 1-2 KB of stack in a release build (so
 /// 256 levels fit a 2 MB worker thread with room) and 16-32 KB in a debug one.
 pub const MAX_DECODE_DEPTH: usize = 256;
+
+/// How many values `decode_shared` may build per node of its input. A shared
+/// node is cloned at every reference, so a DAG of N nodes can describe a value
+/// of 2^N: past this budget it is refused (lux, 0321).
+pub const MAX_SHARED_EXPANSION: usize = 64;
 const VERSION: u16 = 3;
 
 #[derive(Debug, Clone, Copy)]
@@ -313,7 +318,9 @@ pub fn encode(value: &Value) -> Result<Vec<u8>, AbiError> {
     Ok(buffer.to_bytes())
 }
 
-/// Decode bytes to a value (graph-encoded ABI)
+/// Decode bytes to a value (graph-encoded ABI). The graph must be a tree, as
+/// every encoder writes one: a node referenced twice is refused (see
+/// [`decode_shared`]).
 pub fn decode(bytes: &[u8]) -> Result<Value, AbiError> {
     let limits = Limits::default();
     decode_with_limits(bytes, &limits)
@@ -325,6 +332,16 @@ pub fn decode_with_limits(bytes: &[u8], limits: &Limits) -> Result<Value, AbiErr
     buffer.validate_basic_with_limits(limits)?;
     let decoder = Decoder::new(&buffer);
     Value::decode_graph(&decoder, buffer.root)
+}
+
+/// Decode bytes whose graph may share nodes (a DAG), building each shared
+/// node's value once per reference, within [`MAX_SHARED_EXPANSION`] values per
+/// input node. No encoder writes shared nodes; [`decode`] refuses them.
+pub fn decode_shared(bytes: &[u8]) -> Result<Value, AbiError> {
+    let limits = Limits::default();
+    let buffer = GraphBuffer::from_bytes_with_limits(bytes, &limits)?;
+    buffer.validate_basic_with_limits(&limits)?;
+    decode_graph_value(&Decoder::new(&buffer), buffer.root, true)
 }
 
 /// Decode a value from the *prefix* of `bytes`, returning the value and the
@@ -1204,11 +1221,60 @@ impl GraphCodec for Value {
         // into the cache — decode is O(n) instead of O(n × depth) (a deeply
         // nested value otherwise blows up super-linearly). Shared nodes are still
         // cached, so a genuine DAG never re-decodes or goes exponential.
-        let shared = shared_nodes(decoder, root);
-        let mut cache = HashMap::new();
-        let mut visiting = HashSet::new();
-        decode_value(decoder, root, &shared, &mut cache, &mut visiting, 0)
+        decode_graph_value(decoder, root, false)
     }
+}
+
+/// Values built so far while decoding, against a cap.
+struct Budget {
+    used: usize,
+    cap: usize,
+}
+
+impl Budget {
+    fn charge(&mut self, n: usize) -> Result<(), AbiError> {
+        self.used = self.used.saturating_add(n);
+        if self.used > self.cap {
+            return Err(AbiError::InvalidEncoding(String::from(
+                "Shared nodes expand past the decode budget",
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Decode the graph from `root`. Unless `allow_shared`, a node referenced more
+/// than once is refused; with it, shared values are cloned within a budget.
+fn decode_graph_value(
+    decoder: &Decoder<'_>,
+    root: u32,
+    allow_shared: bool,
+) -> Result<Value, AbiError> {
+    let shared = shared_nodes(decoder, root);
+    if !allow_shared && !shared.is_empty() {
+        return Err(AbiError::InvalidEncoding(String::from(
+            "A node is referenced more than once (decode_shared accepts that)",
+        )));
+    }
+    let mut cache = HashMap::new();
+    let mut visiting = HashSet::new();
+    let mut budget = Budget {
+        used: 0,
+        cap: decoder
+            .buffer
+            .nodes
+            .len()
+            .saturating_mul(MAX_SHARED_EXPANSION),
+    };
+    decode_value(
+        decoder,
+        root,
+        &shared,
+        &mut cache,
+        &mut visiting,
+        0,
+        &mut budget,
+    )
 }
 
 /// Enumerate a node's child indices from its payload (mirrors `decode_value`'s
@@ -1320,18 +1386,23 @@ fn decode_value(
     decoder: &Decoder<'_>,
     index: u32,
     shared: &HashSet<u32>,
-    cache: &mut HashMap<u32, Value>,
+    cache: &mut HashMap<u32, (Value, usize)>,
     visiting: &mut HashSet<u32>,
     depth: usize,
+    budget: &mut Budget,
 ) -> Result<Value, AbiError> {
     if depth > MAX_DECODE_DEPTH {
         return Err(AbiError::InvalidEncoding(String::from(
             "Value nested too deeply",
         )));
     }
-    if let Some(value) = cache.get(&index) {
+    // A shared node's value, built before: clone it, charging every value in it.
+    if let Some((value, size)) = cache.get(&index) {
+        budget.charge(*size)?;
         return Ok(value.clone());
     }
+    budget.charge(1)?;
+    let used_before = budget.used;
 
     if !visiting.insert(index) {
         return Err(AbiError::InvalidEncoding(String::from(
@@ -1421,6 +1492,7 @@ fn decode_value(
                     cache,
                     visiting,
                     depth + 1,
+                    budget,
                 )?);
             }
             Value::List { elem_type, items }
@@ -1446,7 +1518,8 @@ fn decode_value(
             let mut fields = Vec::with_capacity(count);
             for name in field_names {
                 let child = cursor.read_u32()?;
-                let value = decode_value(decoder, child, shared, cache, visiting, depth + 1)?;
+                let value =
+                    decode_value(decoder, child, shared, cache, visiting, depth + 1, budget)?;
                 fields.push((name, value));
             }
             Value::Record { type_name, fields }
@@ -1463,6 +1536,7 @@ fn decode_value(
                     cache,
                     visiting,
                     depth + 1,
+                    budget,
                 )?);
             }
             Value::Tuple(items)
@@ -1477,8 +1551,8 @@ fn decode_value(
             for _ in 0..count {
                 let kc = cursor.read_u32()?;
                 let vc = cursor.read_u32()?;
-                let k = decode_value(decoder, kc, shared, cache, visiting, depth + 1)?;
-                let v = decode_value(decoder, vc, shared, cache, visiting, depth + 1)?;
+                let k = decode_value(decoder, kc, shared, cache, visiting, depth + 1, budget)?;
+                let v = decode_value(decoder, vc, shared, cache, visiting, depth + 1, budget)?;
                 entries.push((k, v));
             }
             Value::Map {
@@ -1501,6 +1575,7 @@ fn decode_value(
                     cache,
                     visiting,
                     depth + 1,
+                    budget,
                 )?);
             }
             Value::Set { elem_type, items }
@@ -1518,6 +1593,7 @@ fn decode_value(
                     cache,
                     visiting,
                     depth + 1,
+                    budget,
                 )?))
             } else {
                 None
@@ -1532,7 +1608,8 @@ fn decode_value(
             let has_payload = cursor.read_u8()?;
             let value = if has_payload == 1 {
                 let child = cursor.read_u32()?;
-                let inner = decode_value(decoder, child, shared, cache, visiting, depth + 1)?;
+                let inner =
+                    decode_value(decoder, child, shared, cache, visiting, depth + 1, budget)?;
                 if tag == 0 {
                     Ok(alloc::boxed::Box::new(inner))
                 } else {
@@ -1575,6 +1652,7 @@ fn decode_value(
                     cache,
                     visiting,
                     depth + 1,
+                    budget,
                 )?);
             }
             Value::Variant {
@@ -1596,7 +1674,7 @@ fn decode_value(
     // Only shared (multi-parent) nodes are worth caching — for a tree this is
     // never taken, so no subtree is deep-cloned and decode stays O(n).
     if shared.contains(&index) {
-        cache.insert(index, value.clone());
+        cache.insert(index, (value.clone(), budget.used - used_before + 1));
     }
     Ok(value)
 }
@@ -1609,7 +1687,8 @@ mod shared_node_tests {
     /// otherwise unexercised. Hand-build a DAG — a Tuple whose two elements are
     /// the SAME child node — and prove (a) `shared_nodes` flags the shared child
     /// (referenced twice) but not the single-referenced root, and (b) decode
-    /// still materialises both elements correctly via the cache.
+    /// still materialises both elements correctly via the cache, through
+    /// `decode_shared`.
     #[test]
     fn dag_shared_child_decodes_correctly() {
         let mut enc = Encoder::new();
@@ -1645,8 +1724,10 @@ mod shared_node_tests {
         );
         assert!(!shared.contains(&t), "single-referenced root must not be");
 
-        // (b) round-trip through the public byte path.
-        let value = decode(&buf.to_bytes()).expect("decode DAG");
+        // (b) round-trip through the public byte path that accepts sharing;
+        // `decode` refuses it (0321: shared nodes can expand exponentially).
+        assert!(decode(&buf.to_bytes()).is_err());
+        let value = decode_shared(&buf.to_bytes()).expect("decode DAG");
         assert_eq!(
             value,
             Value::Tuple(alloc::vec![

@@ -348,3 +348,38 @@ fn fuzz_decode_always_answers() {
         }
     }
 }
+
+// ---- shared nodes (lux on #138) -------------------------------------------
+//
+// A node referenced twice was decoded once and cloned at each reference, so 40
+// tuples each holding the previous one twice describe 2^40 values: an abort.
+// `decode` refuses shared nodes (no encoder writes them); `decode_shared`
+// accepts them within a budget of values per input node.
+
+/// Node 0 a string; node i a tuple holding node i-1 twice.
+fn doubling_dag(levels: u32) -> Vec<u8> {
+    let mut nodes = vec![(NodeKind::String, [u32s(&[1]), b"x".to_vec()].concat())];
+    for i in 1..=levels {
+        nodes.push((NodeKind::Tuple, u32s(&[2, i - 1, i - 1])));
+    }
+    graph(levels, nodes)
+}
+
+#[test]
+fn refuses_shared_nodes() {
+    all_refuse(&doubling_dag(40), "a 40-level doubling DAG");
+    all_refuse(&doubling_dag(1), "one shared node");
+}
+
+#[test]
+fn decode_shared_bounds_the_expansion() {
+    // 2^40 values from 41 nodes: past the budget, refused without building them
+    assert!(packr_abi::decode_shared(&doubling_dag(40)).is_err());
+    // a small DAG within the budget decodes, each reference a full copy
+    let x = || Value::String("x".into());
+    let pair = |v: Value| Value::Tuple(vec![v.clone(), v]);
+    assert_eq!(
+        packr_abi::decode_shared(&doubling_dag(2)).unwrap(),
+        pair(pair(x()))
+    );
+}
