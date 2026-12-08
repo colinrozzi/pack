@@ -114,6 +114,23 @@ struct HostBridge {
     import_name: String,
 }
 
+impl HostBridge {
+    /// The module the component's own import is renamed to before the merge
+    /// ([`rename_component_exports`]), unique to that component: after the merge,
+    /// only the component's calls reach it, never the entry's (or another
+    /// component's) import of the same host function. The component name's
+    /// length comes first, so no two (component, module) pairs give the same
+    /// name (lux: with a plain separator, "a__x"+"y" and "a"+"x__y" would).
+    fn bridged_module(&self) -> String {
+        format!(
+            "__h_{}_{}_{}",
+            self.component.len(),
+            self.component,
+            self.import_module
+        )
+    }
+}
+
 /// A single link between exactly two components (the M1 API).
 ///
 /// Retained for backwards compatibility; `compose_pair` builds a two-component
@@ -465,24 +482,6 @@ pub fn compose(components: Vec<Component>, links: &[GraphLink]) -> Result<Vec<u8
         v
     };
 
-    let mut merge_inputs: Vec<(String, Vec<u8>)> = Vec::with_capacity(ordered.len());
-    for c in &ordered {
-        let bytes = if c.entry {
-            strip_internalized_imports_from_metadata(&c.wasm, &entry_internalized).with_context(
-                || {
-                    format!(
-                        "stripping internalized imports from entry component `{}` metadata",
-                        c.name
-                    )
-                },
-            )?
-        } else {
-            rename_component_exports(&c.wasm, &c.name)
-                .with_context(|| format!("renaming exports for component `{}`", c.name))?
-        };
-        merge_inputs.push((c.name.clone(), bytes));
-    }
-
     // A residual host import declared by a NON-ENTRY component points into that
     // component's own memory (memory 1, 2, …), but the host resolves the guest
     // memory + allocator from the composite's canonical `memory`/`__pack_alloc`
@@ -510,6 +509,28 @@ pub fn compose(components: Vec<Component>, links: &[GraphLink]) -> Result<Vec<u8
                 });
             }
         }
+    }
+
+    let mut merge_inputs: Vec<(String, Vec<u8>)> = Vec::with_capacity(ordered.len());
+    for c in &ordered {
+        let bytes = if c.entry {
+            strip_internalized_imports_from_metadata(&c.wasm, &entry_internalized).with_context(
+                || {
+                    format!(
+                        "stripping internalized imports from entry component `{}` metadata",
+                        c.name
+                    )
+                },
+            )?
+        } else {
+            let own: Vec<&HostBridge> = host_bridges
+                .iter()
+                .filter(|b| b.component == c.name)
+                .collect();
+            rename_component_exports(&c.wasm, &c.name, &own)
+                .with_context(|| format!("renaming exports for component `{}`", c.name))?
+        };
+        merge_inputs.push((c.name.clone(), bytes));
     }
 
     // Step 2: merge with wasm-merge (multi-memory), entry first (→ memory 0).
@@ -745,7 +766,11 @@ impl walrus::ir::VisitorMut for ConstPatcher {
 /// linked export end up as `__c_<name>_<orig>`; the shim looks them up by that
 /// name. Every other export (`__pack_types`, `__heap_base`, …) is renamed too so
 /// it survives the merge harmlessly and is dropped later.
-fn rename_component_exports(component_wasm: &[u8], component: &str) -> Result<Vec<u8>> {
+fn rename_component_exports(
+    component_wasm: &[u8],
+    component: &str,
+    bridges: &[&HostBridge],
+) -> Result<Vec<u8>> {
     let mut module = Module::from_buffer(component_wasm)?;
 
     // Sanity: the three required exports must exist.
@@ -761,6 +786,20 @@ fn rename_component_exports(component_wasm: &[u8], component: &str) -> Result<Ve
     for id in ids {
         let name = module.exports.get(id).name.clone();
         module.exports.get_mut(id).name = scoped_name(component, &name);
+    }
+
+    // Each residual host import it is bridged for moves to a module unique to
+    // this component, so the merge never shares it with another's import of the
+    // same host function (see [`HostBridge::bridged_module`]).
+    let imports: Vec<_> = module.imports.iter().map(|i| i.id()).collect();
+    for id in imports {
+        let imp = module.imports.get(id);
+        if let Some(b) = bridges
+            .iter()
+            .find(|b| b.import_module == imp.module && b.import_name == imp.name)
+        {
+            module.imports.get_mut(id).module = b.bridged_module();
+        }
     }
 
     Ok(module.emit_wasm())
@@ -936,15 +975,27 @@ fn shim_and_rewire(
         let comp_mem = component.memory;
         let comp_alloc = component.alloc;
 
-        let import_func = find_func_import(&module, &bridge.import_module, &bridge.import_name)
-            .ok_or_else(|| {
-                anyhow!(
-                    "no residual host import `{}.{}` found for component `{}`",
-                    bridge.import_module,
-                    bridge.import_name,
-                    bridge.component
-                )
-            })?;
+        // The component's own import (renamed before the merge, so no other
+        // component's call reaches it). The merge drops an import nothing calls;
+        // then there is nothing to bridge.
+        let Some(own_import) =
+            find_func_import(&module, &bridge.bridged_module(), &bridge.import_name)
+        else {
+            continue;
+        };
+        // The real host import the bridge calls: the entry's own when it declares
+        // the same function (its calls keep going straight to the host, in its own
+        // memory), otherwise added here, with the component's import's type.
+        let host_import =
+            match find_func_import(&module, &bridge.import_module, &bridge.import_name) {
+                Some(f) => f,
+                None => {
+                    let ty = module.funcs.get(own_import).ty();
+                    module
+                        .add_import_func(&bridge.import_module, &bridge.import_name, ty)
+                        .0
+                }
+            };
 
         let params = HostShimParams {
             comp_mem,
@@ -952,13 +1003,21 @@ fn shim_and_rewire(
             entry_mem,
             entry_alloc,
             entry_free,
-            host_import: import_func,
+            host_import,
         };
         let shim_id = emit_host_shim(&mut module, &params);
 
-        // Rewire the component's calls to the import → the bridge, but leave the
-        // bridge's own call to the import intact, and KEEP the import.
-        rewire_import_except(&mut module, import_func, shim_id, shim_id);
+        // Rewire only the component's calls (to its own renamed import) to the
+        // bridge, then drop that import: the bridge calls the real one.
+        rewire_import_except(&mut module, own_import, shim_id, shim_id);
+        let own_import_id = module
+            .imports
+            .iter()
+            .find(|i| matches!(i.kind, ImportKind::Function(f) if f == own_import))
+            .map(|i| i.id())
+            .expect("the import found above");
+        module.imports.delete(own_import_id);
+        module.funcs.delete(own_import);
     }
 
     // For each link, emit a shim bridging the consumer's import to the provider's
@@ -1823,5 +1882,29 @@ mod generic_link_tests {
         assert!(interface_arena(&m.arena, "exports", "sm").is_some());
         assert!(interface_arena(&m.arena, "exports", "nope").is_none());
         assert!(interface_arena(&m.arena, "imports", "sm").is_none());
+    }
+
+    /// lux: a component's bridged module is unique to the (component, module) pair,
+    /// so two bridges never share one import, whatever the names contain.
+    #[test]
+    fn bridged_modules_never_collide() {
+        use super::HostBridge;
+        let bridge = |component: &str, module: &str| HostBridge {
+            component: component.into(),
+            import_module: module.into(),
+            import_name: "f".into(),
+        };
+        let pairs = [
+            ("a__x", "y"),
+            ("a", "x__y"),
+            ("a_x", "_y"),
+            ("a", "x_y"),
+            ("ax", "y"),
+        ];
+        let names: std::collections::BTreeSet<String> = pairs
+            .iter()
+            .map(|(c, m)| bridge(c, m).bridged_module())
+            .collect();
+        assert_eq!(names.len(), pairs.len(), "{names:?}");
     }
 }
