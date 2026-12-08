@@ -188,6 +188,18 @@ pub enum AbiError {
 }
 
 const MAGIC: u32 = u32::from_le_bytes(*b"CGRF");
+
+/// How deep a decoded value, or a type tag, may nest. Decoding recurses as the
+/// value does, so without a bound a long chain of nested nodes (or of `list`
+/// tags) overflows the stack and aborts the process (pack ticket 0321).
+/// Measured 2026-12-06: a level takes 1-2 KB of stack in a release build (so
+/// 256 levels fit a 2 MB worker thread with room) and 16-32 KB in a debug one.
+pub const MAX_DECODE_DEPTH: usize = 256;
+
+/// How many values `decode_shared` may build per node of its input. A shared
+/// node is cloned at every reference, so a DAG of N nodes can describe a value
+/// of 2^N: past this budget it is refused (lux, 0321).
+pub const MAX_SHARED_EXPANSION: usize = 64;
 const VERSION: u16 = 3;
 
 #[derive(Debug, Clone, Copy)]
@@ -306,7 +318,9 @@ pub fn encode(value: &Value) -> Result<Vec<u8>, AbiError> {
     Ok(buffer.to_bytes())
 }
 
-/// Decode bytes to a value (graph-encoded ABI)
+/// Decode bytes to a value (graph-encoded ABI). The graph must be a tree, as
+/// every encoder writes one: a node referenced twice is refused (see
+/// [`decode_shared`]).
 pub fn decode(bytes: &[u8]) -> Result<Value, AbiError> {
     let limits = Limits::default();
     decode_with_limits(bytes, &limits)
@@ -318,6 +332,16 @@ pub fn decode_with_limits(bytes: &[u8], limits: &Limits) -> Result<Value, AbiErr
     buffer.validate_basic_with_limits(limits)?;
     let decoder = Decoder::new(&buffer);
     Value::decode_graph(&decoder, buffer.root)
+}
+
+/// Decode bytes whose graph may share nodes (a DAG), building each shared
+/// node's value once per reference, within [`MAX_SHARED_EXPANSION`] values per
+/// input node. No encoder writes shared nodes; [`decode`] refuses them.
+pub fn decode_shared(bytes: &[u8]) -> Result<Value, AbiError> {
+    let limits = Limits::default();
+    let buffer = GraphBuffer::from_bytes_with_limits(bytes, &limits)?;
+    buffer.validate_basic_with_limits(&limits)?;
+    decode_graph_value(&Decoder::new(&buffer), buffer.root, true)
 }
 
 /// Decode a value from the *prefix* of `bytes`, returning the value and the
@@ -401,6 +425,12 @@ impl GraphBuffer {
             )));
         }
         let root = cursor.read_u32()?;
+        // every node takes at least its 8-byte header
+        if node_count > cursor.remaining() / 8 {
+            return Err(AbiError::InvalidEncoding(String::from(
+                "Node count exceeds the input",
+            )));
+        }
 
         let mut nodes = Vec::with_capacity(node_count);
         for _ in 0..node_count {
@@ -588,6 +618,25 @@ impl<'a> Cursor<'a> {
     fn read_u8(&mut self) -> Result<u8, AbiError> {
         let bytes = self.read_bytes(1)?;
         Ok(bytes[0])
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.pos)
+    }
+
+    /// A count of elements that each take at least `min_each` bytes of what is
+    /// left. A count is read before the elements, and callers size a buffer
+    /// from it, so one the input can't hold is refused here, before anything
+    /// is allocated (a crafted ~4G count otherwise asks for hundreds of GB).
+    fn read_count(&mut self, min_each: usize) -> Result<usize, AbiError> {
+        let count = self.read_u32()? as usize;
+        if count > self.remaining() / min_each.max(1) {
+            return Err(AbiError::InvalidEncoding(format!(
+                "Count {count} exceeds the {} bytes left",
+                self.remaining()
+            )));
+        }
+        Ok(count)
     }
 
     fn read_u16(&mut self) -> Result<u16, AbiError> {
@@ -801,6 +850,15 @@ fn encode_value_type(ty: &ValueType, out: &mut Vec<u8>) {
 
 /// Decode a ValueType from a cursor
 fn decode_value_type(cursor: &mut Cursor<'_>) -> Result<ValueType, AbiError> {
+    decode_value_type_at(cursor, 0)
+}
+
+fn decode_value_type_at(cursor: &mut Cursor<'_>, depth: usize) -> Result<ValueType, AbiError> {
+    if depth > MAX_DECODE_DEPTH {
+        return Err(AbiError::InvalidEncoding(String::from(
+            "Type tag nested too deeply",
+        )));
+    }
     let tag = cursor.read_u8()?;
     match tag {
         TYPE_BOOL => Ok(ValueType::Bool),
@@ -818,16 +876,16 @@ fn decode_value_type(cursor: &mut Cursor<'_>) -> Result<ValueType, AbiError> {
         TYPE_STRING => Ok(ValueType::String),
         TYPE_FLAGS => Ok(ValueType::Flags),
         TYPE_LIST => {
-            let elem = decode_value_type(cursor)?;
+            let elem = decode_value_type_at(cursor, depth + 1)?;
             Ok(ValueType::List(Box::new(elem)))
         }
         TYPE_OPTION => {
-            let inner = decode_value_type(cursor)?;
+            let inner = decode_value_type_at(cursor, depth + 1)?;
             Ok(ValueType::Option(Box::new(inner)))
         }
         TYPE_RESULT => {
-            let ok = decode_value_type(cursor)?;
-            let err = decode_value_type(cursor)?;
+            let ok = decode_value_type_at(cursor, depth + 1)?;
+            let err = decode_value_type_at(cursor, depth + 1)?;
             Ok(ValueType::Result {
                 ok: Box::new(ok),
                 err: Box::new(err),
@@ -850,23 +908,23 @@ fn decode_value_type(cursor: &mut Cursor<'_>) -> Result<ValueType, AbiError> {
             Ok(ValueType::Variant(String::from(name)))
         }
         TYPE_TUPLE => {
-            let count = cursor.read_u32()? as usize;
+            let count = cursor.read_count(1)?;
             let mut elems = Vec::with_capacity(count);
             for _ in 0..count {
-                elems.push(decode_value_type(cursor)?);
+                elems.push(decode_value_type_at(cursor, depth + 1)?);
             }
             Ok(ValueType::Tuple(elems))
         }
         TYPE_MAP => {
-            let key = decode_value_type(cursor)?;
-            let value = decode_value_type(cursor)?;
+            let key = decode_value_type_at(cursor, depth + 1)?;
+            let value = decode_value_type_at(cursor, depth + 1)?;
             Ok(ValueType::Map {
                 key: Box::new(key),
                 value: Box::new(value),
             })
         }
         TYPE_SET => {
-            let elem = decode_value_type(cursor)?;
+            let elem = decode_value_type_at(cursor, depth + 1)?;
             Ok(ValueType::Set(Box::new(elem)))
         }
         _ => Err(AbiError::InvalidTag(tag)),
@@ -1163,11 +1221,60 @@ impl GraphCodec for Value {
         // into the cache — decode is O(n) instead of O(n × depth) (a deeply
         // nested value otherwise blows up super-linearly). Shared nodes are still
         // cached, so a genuine DAG never re-decodes or goes exponential.
-        let shared = shared_nodes(decoder, root);
-        let mut cache = HashMap::new();
-        let mut visiting = HashSet::new();
-        decode_value(decoder, root, &shared, &mut cache, &mut visiting)
+        decode_graph_value(decoder, root, false)
     }
+}
+
+/// Values built so far while decoding, against a cap.
+struct Budget {
+    used: usize,
+    cap: usize,
+}
+
+impl Budget {
+    fn charge(&mut self, n: usize) -> Result<(), AbiError> {
+        self.used = self.used.saturating_add(n);
+        if self.used > self.cap {
+            return Err(AbiError::InvalidEncoding(String::from(
+                "Shared nodes expand past the decode budget",
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Decode the graph from `root`. Unless `allow_shared`, a node referenced more
+/// than once is refused; with it, shared values are cloned within a budget.
+fn decode_graph_value(
+    decoder: &Decoder<'_>,
+    root: u32,
+    allow_shared: bool,
+) -> Result<Value, AbiError> {
+    let shared = shared_nodes(decoder, root);
+    if !allow_shared && !shared.is_empty() {
+        return Err(AbiError::InvalidEncoding(String::from(
+            "A node is referenced more than once (decode_shared accepts that)",
+        )));
+    }
+    let mut cache = HashMap::new();
+    let mut visiting = HashSet::new();
+    let mut budget = Budget {
+        used: 0,
+        cap: decoder
+            .buffer
+            .nodes
+            .len()
+            .saturating_mul(MAX_SHARED_EXPANSION),
+    };
+    decode_value(
+        decoder,
+        root,
+        &shared,
+        &mut cache,
+        &mut visiting,
+        0,
+        &mut budget,
+    )
 }
 
 /// Enumerate a node's child indices from its payload (mirrors `decode_value`'s
@@ -1279,12 +1386,23 @@ fn decode_value(
     decoder: &Decoder<'_>,
     index: u32,
     shared: &HashSet<u32>,
-    cache: &mut HashMap<u32, Value>,
+    cache: &mut HashMap<u32, (Value, usize)>,
     visiting: &mut HashSet<u32>,
+    depth: usize,
+    budget: &mut Budget,
 ) -> Result<Value, AbiError> {
-    if let Some(value) = cache.get(&index) {
+    if depth > MAX_DECODE_DEPTH {
+        return Err(AbiError::InvalidEncoding(String::from(
+            "Value nested too deeply",
+        )));
+    }
+    // A shared node's value, built before: clone it, charging every value in it.
+    if let Some((value, size)) = cache.get(&index) {
+        budget.charge(*size)?;
         return Ok(value.clone());
     }
+    budget.charge(1)?;
+    let used_before = budget.used;
 
     if !visiting.insert(index) {
         return Err(AbiError::InvalidEncoding(String::from(
@@ -1343,7 +1461,7 @@ fn decode_value(
         NodeKind::Array => {
             // Array: [elem_type:u8, count:u32, data:u8*]
             let elem_type = decode_value_type(&mut cursor)?;
-            let count = cursor.read_u32()? as usize;
+            let count = cursor.read_count(fixed_width(&elem_type).unwrap_or(1))?;
             if elem_type == ValueType::U8 {
                 // one buffer, not one Value per byte (Value::Bytes)
                 Value::Bytes(cursor.read_bytes(count)?.to_vec())
@@ -1363,11 +1481,19 @@ fn decode_value(
                     "List node with primitive elem_type; expected Array node",
                 )));
             }
-            let count = cursor.read_u32()? as usize;
+            let count = cursor.read_count(4)?; // a child index each
             let mut items = Vec::with_capacity(count);
             for _ in 0..count {
                 let child = cursor.read_u32()?;
-                items.push(decode_value(decoder, child, shared, cache, visiting)?);
+                items.push(decode_value(
+                    decoder,
+                    child,
+                    shared,
+                    cache,
+                    visiting,
+                    depth + 1,
+                    budget,
+                )?);
             }
             Value::List { elem_type, items }
         }
@@ -1379,7 +1505,7 @@ fn decode_value(
                 AbiError::InvalidEncoding(String::from("Invalid UTF-8 in type name"))
             })?;
             let type_name = String::from(type_name);
-            let count = cursor.read_u32()? as usize;
+            let count = cursor.read_count(8)?; // a name length and a child index each
             let mut field_names = Vec::with_capacity(count);
             for _ in 0..count {
                 let name_len = cursor.read_u32()? as usize;
@@ -1392,17 +1518,26 @@ fn decode_value(
             let mut fields = Vec::with_capacity(count);
             for name in field_names {
                 let child = cursor.read_u32()?;
-                let value = decode_value(decoder, child, shared, cache, visiting)?;
+                let value =
+                    decode_value(decoder, child, shared, cache, visiting, depth + 1, budget)?;
                 fields.push((name, value));
             }
             Value::Record { type_name, fields }
         }
         NodeKind::Tuple => {
-            let count = cursor.read_u32()? as usize;
+            let count = cursor.read_count(4)?;
             let mut items = Vec::with_capacity(count);
             for _ in 0..count {
                 let child = cursor.read_u32()?;
-                items.push(decode_value(decoder, child, shared, cache, visiting)?);
+                items.push(decode_value(
+                    decoder,
+                    child,
+                    shared,
+                    cache,
+                    visiting,
+                    depth + 1,
+                    budget,
+                )?);
             }
             Value::Tuple(items)
         }
@@ -1411,13 +1546,13 @@ fn decode_value(
             //          (key_child:u32, value_child:u32)*]
             let key_type = decode_value_type(&mut cursor)?;
             let value_type = decode_value_type(&mut cursor)?;
-            let count = cursor.read_u32()? as usize;
+            let count = cursor.read_count(8)?; // two child indices each
             let mut entries = Vec::with_capacity(count);
             for _ in 0..count {
                 let kc = cursor.read_u32()?;
                 let vc = cursor.read_u32()?;
-                let k = decode_value(decoder, kc, shared, cache, visiting)?;
-                let v = decode_value(decoder, vc, shared, cache, visiting)?;
+                let k = decode_value(decoder, kc, shared, cache, visiting, depth + 1, budget)?;
+                let v = decode_value(decoder, vc, shared, cache, visiting, depth + 1, budget)?;
                 entries.push((k, v));
             }
             Value::Map {
@@ -1429,11 +1564,19 @@ fn decode_value(
         NodeKind::Set => {
             // Format: [elem_type:type_tag*, count:u32, child_indices:u32*]
             let elem_type = decode_value_type(&mut cursor)?;
-            let count = cursor.read_u32()? as usize;
+            let count = cursor.read_count(4)?;
             let mut items = Vec::with_capacity(count);
             for _ in 0..count {
                 let child = cursor.read_u32()?;
-                items.push(decode_value(decoder, child, shared, cache, visiting)?);
+                items.push(decode_value(
+                    decoder,
+                    child,
+                    shared,
+                    cache,
+                    visiting,
+                    depth + 1,
+                    budget,
+                )?);
             }
             Value::Set { elem_type, items }
         }
@@ -1444,7 +1587,13 @@ fn decode_value(
             let value = if has_value == 1 {
                 let child = cursor.read_u32()?;
                 Some(alloc::boxed::Box::new(decode_value(
-                    decoder, child, shared, cache, visiting,
+                    decoder,
+                    child,
+                    shared,
+                    cache,
+                    visiting,
+                    depth + 1,
+                    budget,
                 )?))
             } else {
                 None
@@ -1459,7 +1608,8 @@ fn decode_value(
             let has_payload = cursor.read_u8()?;
             let value = if has_payload == 1 {
                 let child = cursor.read_u32()?;
-                let inner = decode_value(decoder, child, shared, cache, visiting)?;
+                let inner =
+                    decode_value(decoder, child, shared, cache, visiting, depth + 1, budget)?;
                 if tag == 0 {
                     Ok(alloc::boxed::Box::new(inner))
                 } else {
@@ -1491,11 +1641,19 @@ fn decode_value(
             })?;
             let case_name = String::from(case_name);
             let tag = cursor.read_u32()? as usize;
-            let payload_count = cursor.read_u32()? as usize;
+            let payload_count = cursor.read_count(4)?;
             let mut payload = Vec::with_capacity(payload_count);
             for _ in 0..payload_count {
                 let child = cursor.read_u32()?;
-                payload.push(decode_value(decoder, child, shared, cache, visiting)?);
+                payload.push(decode_value(
+                    decoder,
+                    child,
+                    shared,
+                    cache,
+                    visiting,
+                    depth + 1,
+                    budget,
+                )?);
             }
             Value::Variant {
                 type_name,
@@ -1516,7 +1674,7 @@ fn decode_value(
     // Only shared (multi-parent) nodes are worth caching — for a tree this is
     // never taken, so no subtree is deep-cloned and decode stays O(n).
     if shared.contains(&index) {
-        cache.insert(index, value.clone());
+        cache.insert(index, (value.clone(), budget.used - used_before + 1));
     }
     Ok(value)
 }
@@ -1529,7 +1687,8 @@ mod shared_node_tests {
     /// otherwise unexercised. Hand-build a DAG — a Tuple whose two elements are
     /// the SAME child node — and prove (a) `shared_nodes` flags the shared child
     /// (referenced twice) but not the single-referenced root, and (b) decode
-    /// still materialises both elements correctly via the cache.
+    /// still materialises both elements correctly via the cache, through
+    /// `decode_shared`.
     #[test]
     fn dag_shared_child_decodes_correctly() {
         let mut enc = Encoder::new();
@@ -1565,8 +1724,10 @@ mod shared_node_tests {
         );
         assert!(!shared.contains(&t), "single-referenced root must not be");
 
-        // (b) round-trip through the public byte path.
-        let value = decode(&buf.to_bytes()).expect("decode DAG");
+        // (b) round-trip through the public byte path that accepts sharing;
+        // `decode` refuses it (0321: shared nodes can expand exponentially).
+        assert!(decode(&buf.to_bytes()).is_err());
+        let value = decode_shared(&buf.to_bytes()).expect("decode DAG");
         assert_eq!(
             value,
             Value::Tuple(alloc::vec![

@@ -12,6 +12,9 @@ pub use value::PackType;
 // Re-export Value types from packr_abi for unified type system
 pub use packr_abi::{ConversionError, FromValue, Value, ValueType};
 
+/// How deep a decoded value or type tag may nest (shared with packr-abi).
+pub use packr_abi::MAX_DECODE_DEPTH;
+
 use std::collections::{HashMap, HashSet};
 
 use thiserror::Error;
@@ -232,6 +235,12 @@ impl GraphBuffer {
             ));
         }
         let root = cursor.read_u32()?;
+        // every node takes at least its 8-byte header
+        if node_count > cursor.remaining() / 8 {
+            return Err(AbiError::InvalidEncoding(String::from(
+                "Node count exceeds the input",
+            )));
+        }
 
         let mut nodes = Vec::with_capacity(node_count);
         for _ in 0..node_count {
@@ -426,6 +435,23 @@ impl<'a> Cursor<'a> {
     fn read_u32(&mut self) -> Result<u32, AbiError> {
         let bytes = self.read_bytes(4)?;
         Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.pos)
+    }
+
+    /// A count of elements that each take at least `min_each` bytes of what is
+    /// left, refused before anything is sized from it (as in packr-abi, 0321).
+    fn read_count(&mut self, min_each: usize) -> Result<usize, AbiError> {
+        let count = self.read_u32()? as usize;
+        if count > self.remaining() / min_each.max(1) {
+            return Err(AbiError::InvalidEncoding(format!(
+                "Count {count} exceeds the {} bytes left",
+                self.remaining()
+            )));
+        }
+        Ok(count)
     }
 
     fn read_u64(&mut self) -> Result<u64, AbiError> {
@@ -627,6 +653,15 @@ fn encode_value_type(ty: &ValueType, out: &mut Vec<u8>) {
 
 /// Decode a ValueType from bytes (for CGRF v2 payloads)
 fn decode_value_type(cursor: &mut Cursor<'_>) -> Result<ValueType, AbiError> {
+    decode_value_type_at(cursor, 0)
+}
+
+fn decode_value_type_at(cursor: &mut Cursor<'_>, depth: usize) -> Result<ValueType, AbiError> {
+    if depth > packr_abi::MAX_DECODE_DEPTH {
+        return Err(AbiError::InvalidEncoding(String::from(
+            "Type tag nested too deeply",
+        )));
+    }
     let tag = cursor.read_u8()?;
     match tag {
         TYPE_BOOL => Ok(ValueType::Bool),
@@ -644,16 +679,16 @@ fn decode_value_type(cursor: &mut Cursor<'_>) -> Result<ValueType, AbiError> {
         TYPE_STRING => Ok(ValueType::String),
         TYPE_FLAGS => Ok(ValueType::Flags),
         TYPE_LIST => {
-            let elem = decode_value_type(cursor)?;
+            let elem = decode_value_type_at(cursor, depth + 1)?;
             Ok(ValueType::List(Box::new(elem)))
         }
         TYPE_OPTION => {
-            let inner = decode_value_type(cursor)?;
+            let inner = decode_value_type_at(cursor, depth + 1)?;
             Ok(ValueType::Option(Box::new(inner)))
         }
         TYPE_RESULT => {
-            let ok = decode_value_type(cursor)?;
-            let err = decode_value_type(cursor)?;
+            let ok = decode_value_type_at(cursor, depth + 1)?;
+            let err = decode_value_type_at(cursor, depth + 1)?;
             Ok(ValueType::Result {
                 ok: Box::new(ok),
                 err: Box::new(err),
@@ -678,23 +713,23 @@ fn decode_value_type(cursor: &mut Cursor<'_>) -> Result<ValueType, AbiError> {
             Ok(ValueType::Variant(name))
         }
         TYPE_TUPLE => {
-            let count = cursor.read_u32()? as usize;
+            let count = cursor.read_count(1)?;
             let mut elems = Vec::with_capacity(count);
             for _ in 0..count {
-                elems.push(decode_value_type(cursor)?);
+                elems.push(decode_value_type_at(cursor, depth + 1)?);
             }
             Ok(ValueType::Tuple(elems))
         }
         TYPE_MAP => {
-            let key = decode_value_type(cursor)?;
-            let value = decode_value_type(cursor)?;
+            let key = decode_value_type_at(cursor, depth + 1)?;
+            let value = decode_value_type_at(cursor, depth + 1)?;
             Ok(ValueType::Map {
                 key: Box::new(key),
                 value: Box::new(value),
             })
         }
         TYPE_SET => {
-            let elem = decode_value_type(cursor)?;
+            let elem = decode_value_type_at(cursor, depth + 1)?;
             Ok(ValueType::Set(Box::new(elem)))
         }
         _ => Err(AbiError::InvalidTag(tag)),
@@ -986,7 +1021,7 @@ impl GraphCodec for Value {
     fn decode_graph(decoder: &Decoder<'_>, root: u32) -> Result<Self, AbiError> {
         let mut cache = HashMap::new();
         let mut visiting = HashSet::new();
-        decode_value(decoder, root, &mut cache, &mut visiting)
+        decode_value(decoder, root, &mut cache, &mut visiting, 0)
     }
 }
 
@@ -995,9 +1030,21 @@ fn decode_value(
     index: u32,
     cache: &mut HashMap<u32, Value>,
     visiting: &mut HashSet<u32>,
+    depth: usize,
 ) -> Result<Value, AbiError> {
-    if let Some(value) = cache.get(&index) {
-        return Ok(value.clone());
+    if depth > packr_abi::MAX_DECODE_DEPTH {
+        return Err(AbiError::InvalidEncoding(String::from(
+            "Value nested too deeply",
+        )));
+    }
+    // Every node is cached once decoded, so finding one here means a second
+    // reference to it: a shared node. Cloning shared values lets a graph of N
+    // nodes describe a value of 2^N, so they are refused, as packr-abi's
+    // `decode` refuses them (0321).
+    if cache.contains_key(&index) {
+        return Err(AbiError::InvalidEncoding(String::from(
+            "A node is referenced more than once",
+        )));
     }
 
     if !visiting.insert(index) {
@@ -1063,7 +1110,7 @@ fn decode_value(
         NodeKind::Array => {
             // Array: [elem_type:u8, count:u32, data:u8*]
             let elem_type = decode_value_type(&mut cursor)?;
-            let count = cursor.read_u32()? as usize;
+            let count = cursor.read_count(fixed_width(&elem_type).unwrap_or(1))?;
             if elem_type == ValueType::U8 {
                 // one buffer, not one Value per byte (Value::Bytes, as packr-abi decodes)
                 Value::Bytes(cursor.read_bytes(count)?.to_vec())
@@ -1083,11 +1130,11 @@ fn decode_value(
                     "List node with primitive elem_type; expected Array node".to_string(),
                 ));
             }
-            let count = cursor.read_u32()? as usize;
+            let count = cursor.read_count(4)?; // a child index each
             let mut items = Vec::with_capacity(count);
             for _ in 0..count {
                 let child = cursor.read_u32()?;
-                items.push(decode_value(decoder, child, cache, visiting)?);
+                items.push(decode_value(decoder, child, cache, visiting, depth + 1)?);
             }
             Value::List { elem_type, items }
         }
@@ -1098,7 +1145,7 @@ fn decode_value(
             let type_name = std::str::from_utf8(type_name_bytes)
                 .map_err(|_| AbiError::InvalidEncoding("Invalid UTF-8 in type name".to_string()))?
                 .to_string();
-            let count = cursor.read_u32()? as usize;
+            let count = cursor.read_count(8)?; // a name length and a child index each
             let mut field_names = Vec::with_capacity(count);
             for _ in 0..count {
                 let name_len = cursor.read_u32()? as usize;
@@ -1113,17 +1160,17 @@ fn decode_value(
             let mut fields = Vec::with_capacity(count);
             for name in field_names {
                 let child = cursor.read_u32()?;
-                let value = decode_value(decoder, child, cache, visiting)?;
+                let value = decode_value(decoder, child, cache, visiting, depth + 1)?;
                 fields.push((name, value));
             }
             Value::Record { type_name, fields }
         }
         NodeKind::Tuple => {
-            let count = cursor.read_u32()? as usize;
+            let count = cursor.read_count(4)?;
             let mut items = Vec::with_capacity(count);
             for _ in 0..count {
                 let child = cursor.read_u32()?;
-                items.push(decode_value(decoder, child, cache, visiting)?);
+                items.push(decode_value(decoder, child, cache, visiting, depth + 1)?);
             }
             Value::Tuple(items)
         }
@@ -1132,13 +1179,13 @@ fn decode_value(
             //          (key_child:u32, value_child:u32)*]
             let key_type = decode_value_type(&mut cursor)?;
             let value_type = decode_value_type(&mut cursor)?;
-            let count = cursor.read_u32()? as usize;
+            let count = cursor.read_count(8)?; // two child indices each
             let mut entries = Vec::with_capacity(count);
             for _ in 0..count {
                 let kc = cursor.read_u32()?;
                 let vc = cursor.read_u32()?;
-                let k = decode_value(decoder, kc, cache, visiting)?;
-                let v = decode_value(decoder, vc, cache, visiting)?;
+                let k = decode_value(decoder, kc, cache, visiting, depth + 1)?;
+                let v = decode_value(decoder, vc, cache, visiting, depth + 1)?;
                 entries.push((k, v));
             }
             Value::Map {
@@ -1150,11 +1197,11 @@ fn decode_value(
         NodeKind::Set => {
             // Format: [elem_type:type_tag*, count:u32, child_indices:u32*]
             let elem_type = decode_value_type(&mut cursor)?;
-            let count = cursor.read_u32()? as usize;
+            let count = cursor.read_count(4)?;
             let mut items = Vec::with_capacity(count);
             for _ in 0..count {
                 let child = cursor.read_u32()?;
-                items.push(decode_value(decoder, child, cache, visiting)?);
+                items.push(decode_value(decoder, child, cache, visiting, depth + 1)?);
             }
             Value::Set { elem_type, items }
         }
@@ -1164,7 +1211,13 @@ fn decode_value(
             let has_value = cursor.read_u8()?;
             let value = if has_value == 1 {
                 let child = cursor.read_u32()?;
-                Some(Box::new(decode_value(decoder, child, cache, visiting)?))
+                Some(Box::new(decode_value(
+                    decoder,
+                    child,
+                    cache,
+                    visiting,
+                    depth + 1,
+                )?))
             } else {
                 None
             };
@@ -1178,7 +1231,7 @@ fn decode_value(
             let has_payload = cursor.read_u8()?;
             let value = if has_payload == 1 {
                 let child = cursor.read_u32()?;
-                let inner = decode_value(decoder, child, cache, visiting)?;
+                let inner = decode_value(decoder, child, cache, visiting, depth + 1)?;
                 if tag == 0 {
                     Ok(Box::new(inner))
                 } else {
@@ -1208,11 +1261,11 @@ fn decode_value(
                 .map_err(|_| AbiError::InvalidEncoding("Invalid UTF-8 in case name".to_string()))?
                 .to_string();
             let tag = cursor.read_u32()? as usize;
-            let payload_count = cursor.read_u32()? as usize;
+            let payload_count = cursor.read_count(4)?;
             let mut payload = Vec::with_capacity(payload_count);
             for _ in 0..payload_count {
                 let child = cursor.read_u32()?;
-                payload.push(decode_value(decoder, child, cache, visiting)?);
+                payload.push(decode_value(decoder, child, cache, visiting, depth + 1)?);
             }
             Value::Variant {
                 type_name,
