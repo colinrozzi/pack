@@ -1888,6 +1888,7 @@ mod generic_link_tests {
     /// so two bridges never share one import, whatever the names contain.
     #[test]
     fn bridged_modules_never_collide() {
+        use super::HostBridge;
         let bridge = |component: &str, module: &str| HostBridge {
             component: component.into(),
             import_module: module.into(),
