@@ -118,9 +118,16 @@ impl HostBridge {
     /// The module the component's own import is renamed to before the merge
     /// ([`rename_component_exports`]), unique to that component: after the merge,
     /// only the component's calls reach it, never the entry's (or another
-    /// component's) import of the same host function.
+    /// component's) import of the same host function. The component name's
+    /// length comes first, so no two (component, module) pairs give the same
+    /// name (lux: with a plain separator, "a__x"+"y" and "a"+"x__y" would).
     fn bridged_module(&self) -> String {
-        format!("__h_{}__{}", self.component, self.import_module)
+        format!(
+            "__h_{}_{}_{}",
+            self.component.len(),
+            self.component,
+            self.import_module
+        )
     }
 }
 
@@ -1875,5 +1882,28 @@ mod generic_link_tests {
         assert!(interface_arena(&m.arena, "exports", "sm").is_some());
         assert!(interface_arena(&m.arena, "exports", "nope").is_none());
         assert!(interface_arena(&m.arena, "imports", "sm").is_none());
+    }
+
+    /// lux: a component's bridged module is unique to the (component, module) pair,
+    /// so two bridges never share one import, whatever the names contain.
+    #[test]
+    fn bridged_modules_never_collide() {
+        let bridge = |component: &str, module: &str| HostBridge {
+            component: component.into(),
+            import_module: module.into(),
+            import_name: "f".into(),
+        };
+        let pairs = [
+            ("a__x", "y"),
+            ("a", "x__y"),
+            ("a_x", "_y"),
+            ("a", "x_y"),
+            ("ax", "y"),
+        ];
+        let names: std::collections::BTreeSet<String> = pairs
+            .iter()
+            .map(|(c, m)| bridge(c, m).bridged_module())
+            .collect();
+        assert_eq!(names.len(), pairs.len(), "{names:?}");
     }
 }
