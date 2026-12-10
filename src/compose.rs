@@ -55,7 +55,7 @@ use anyhow::{anyhow, Context, Result};
 use std::collections::HashMap;
 use walrus::ir::{
     BinaryOp, Binop, Call, Const, IfElse, Instr, InstrSeqType, LoadKind, LocalGet, LocalSet,
-    LocalTee, MemArg, MemoryCopy, Select, Store, StoreKind, Value as IrValue,
+    LocalTee, MemArg, MemoryCopy, Select, Store, StoreKind, UnaryOp, Unop, Value as IrValue,
 };
 use walrus::{
     ExportItem, FunctionBuilder, FunctionId, ImportKind, LocalId, MemoryId, Module, ValType,
@@ -1230,6 +1230,11 @@ struct ShimParams {
 /// pointers into the CONSUMER's memory. The shim marshals across to the PROVIDER's
 /// memory, calls its export, and marshals the result back into the consumer's
 /// memory. The two memories may be any two of the composite's N memories.
+///
+/// The provider's slots are zeroed before the call. A provider that answers < 0
+/// and leaves them empty gets nothing copied or freed, and the consumer gets 0/0;
+/// one that writes an error message there (a pack-guest export) has it carried
+/// across like a result.
 fn emit_shim(module: &mut Module, p: &ShimParams) -> FunctionId {
     let i32 = ValType::I32;
     let mut builder = FunctionBuilder::new(&mut module.types, &[i32, i32, i32, i32], &[i32]);
@@ -1261,6 +1266,66 @@ fn emit_shim(module: &mut Module, p: &ShimParams) -> FunctionId {
         offset: 0,
     };
 
+    // Pre-build the two endings, before the main body takes its mutable borrow
+    // of the builder. `returned` copies the provider's result (or the error
+    // message a pack-guest export writes on -1) into the consumer and frees it in
+    // the provider; `refused` runs when the provider answered < 0 and left the
+    // (zeroed) slots empty: there is nothing to copy or free, so the consumer
+    // gets empty slots, without an allocation it would never free (0339).
+    let returned = {
+        let mut seq = builder.dangling_instr_seq(InstrSeqType::Simple(None));
+        // aptr = consumer.__pack_alloc(m_out_len)
+        seq.instr(LocalGet { local: m_out_len })
+            .instr(Call { func: cons_alloc })
+            .instr(LocalTee { local: aptr })
+            // memory.copy dst=consumer src=provider : dst=aptr, src=m_out_ptr, len
+            .instr(LocalGet { local: m_out_ptr })
+            .instr(LocalGet { local: m_out_len })
+            .instr(MemoryCopy {
+                src: mem_prov,
+                dst: mem_cons,
+            });
+
+        // i32.store consumer [out_ptr_ptr] = aptr
+        seq.instr(LocalGet { local: out_ptr_ptr })
+            .instr(LocalGet { local: aptr })
+            .instr(Store {
+                memory: mem_cons,
+                kind: StoreKind::I32 { atomic: false },
+                arg: mem4,
+            });
+
+        // i32.store consumer [out_len_ptr] = m_out_len
+        seq.instr(LocalGet { local: out_len_ptr })
+            .instr(LocalGet { local: m_out_len })
+            .instr(Store {
+                memory: mem_cons,
+                kind: StoreKind::I32 { atomic: false },
+                arg: mem4,
+            });
+
+        // provider.__pack_free(m_out_ptr, m_out_len)
+        seq.instr(LocalGet { local: m_out_ptr })
+            .instr(LocalGet { local: m_out_len })
+            .instr(Call { func: prov_free });
+        seq.id()
+    };
+    let refused = {
+        let mut seq = builder.dangling_instr_seq(InstrSeqType::Simple(None));
+        for slot in [out_ptr_ptr, out_len_ptr] {
+            seq.instr(LocalGet { local: slot })
+                .instr(Const {
+                    value: IrValue::I32(0),
+                })
+                .instr(Store {
+                    memory: mem_cons,
+                    kind: StoreKind::I32 { atomic: false },
+                    arg: mem4,
+                });
+        }
+        seq.id()
+    };
+
     let mut body = builder.func_body();
 
     // mptr = provider.__pack_alloc(in_len)
@@ -1283,6 +1348,20 @@ fn emit_shim(module: &mut Module, p: &ShimParams) -> FunctionId {
     })
     .instr(Call { func: prov_alloc })
     .instr(LocalSet { local: mslots });
+
+    // Zero the slots, so a provider that answers without writing them leaves
+    // 0/0 there, never what the provider's allocator left in the block (0339).
+    for offset in [0, 4] {
+        body.instr(LocalGet { local: mslots })
+            .instr(Const {
+                value: IrValue::I32(0),
+            })
+            .instr(Store {
+                memory: mem_prov,
+                kind: StoreKind::I32 { atomic: false },
+                arg: MemArg { align: 2, offset },
+            });
+    }
 
     // status = provider.export(mptr, in_len, mslots, mslots+4)
     body.instr(LocalGet { local: mptr })
@@ -1319,44 +1398,29 @@ fn emit_shim(module: &mut Module, p: &ShimParams) -> FunctionId {
         })
         .instr(LocalSet { local: m_out_len });
 
-    // aptr = consumer.__pack_alloc(m_out_len)
-    body.instr(LocalGet { local: m_out_len })
-        .instr(Call { func: cons_alloc })
-        .instr(LocalTee { local: aptr })
-        // memory.copy dst=consumer src=provider : dst=aptr, src=m_out_ptr, len
-        .instr(LocalGet { local: m_out_ptr })
+    // status < 0 with empty slots: the provider refused and wrote nothing.
+    body.instr(LocalGet { local: status })
+        .instr(Const {
+            value: IrValue::I32(0),
+        })
+        .instr(Binop {
+            op: BinaryOp::I32LtS,
+        })
         .instr(LocalGet { local: m_out_len })
-        .instr(MemoryCopy {
-            src: mem_prov,
-            dst: mem_cons,
-        });
-
-    // i32.store consumer [out_ptr_ptr] = aptr
-    body.instr(LocalGet { local: out_ptr_ptr })
-        .instr(LocalGet { local: aptr })
-        .instr(Store {
-            memory: mem_cons,
-            kind: StoreKind::I32 { atomic: false },
-            arg: mem4,
-        });
-
-    // i32.store consumer [out_len_ptr] = m_out_len
-    body.instr(LocalGet { local: out_len_ptr })
-        .instr(LocalGet { local: m_out_len })
-        .instr(Store {
-            memory: mem_cons,
-            kind: StoreKind::I32 { atomic: false },
-            arg: mem4,
+        .instr(Unop {
+            op: UnaryOp::I32Eqz,
+        })
+        .instr(Binop {
+            op: BinaryOp::I32And,
+        })
+        .instr(IfElse {
+            consequent: refused,
+            alternative: returned,
         });
 
     // provider.__pack_free(mptr, in_len)
     body.instr(LocalGet { local: mptr })
         .instr(LocalGet { local: in_len })
-        .instr(Call { func: prov_free });
-
-    // provider.__pack_free(m_out_ptr, m_out_len)
-    body.instr(LocalGet { local: m_out_ptr })
-        .instr(LocalGet { local: m_out_len })
         .instr(Call { func: prov_free });
 
     // provider.__pack_free(mslots, 8)
@@ -1594,6 +1658,20 @@ fn emit_host_shim(module: &mut Module, p: &HostShimParams) -> FunctionId {
     })
     .instr(Call { func: entry_alloc })
     .instr(LocalSet { local: e_slots });
+
+    // Zero the slots, so a host that answers without writing them leaves 0/0
+    // there, never what the entry's allocator left in the block (0339).
+    for offset in [0, 4] {
+        body.instr(LocalGet { local: e_slots })
+            .instr(Const {
+                value: IrValue::I32(0),
+            })
+            .instr(Store {
+                memory: entry_mem,
+                kind: StoreKind::I32 { atomic: false },
+                arg: MemArg { align: 2, offset },
+            });
+    }
 
     // status = host_import(e_in, in_len, e_slots, e_slots+4)
     body.instr(LocalGet { local: e_in })
