@@ -1422,6 +1422,10 @@ struct HostShimParams {
 /// 8. store `c_out`/`h_out_len` into the component's out slots; free the entry
 ///    scratch; return the host's status.
 ///
+/// Steps 5-7 run only when the host accepted the call: if it refused (status
+/// < 0) it wrote nothing to the slots, so the bridge stores 0/0 into the
+/// component's out slots instead, frees the entry scratch and returns the status.
+///
 /// This is exactly [`emit_shim`] with the provider role played by the entry
 /// (memory 0) and the "export call" replaced by the residual host import — so a
 /// component's residual host call marshals identically to a link call, just in
@@ -1457,10 +1461,11 @@ fn emit_host_shim(module: &mut Module, p: &HostShimParams) -> FunctionId {
         offset: 0,
     };
 
-    // Pre-build the dangling sequences for the conditional free, before the main
-    // body takes its mutable borrow of the builder. `free_host_buf` frees the
-    // host's result buffer; `skip_free` is the empty else-branch. Which one runs
-    // is decided at the tail by the host's return status.
+    // Pre-build the dangling sequences, before the main body takes its mutable
+    // borrow of the builder. `returned` marshals the host's result back into the
+    // component; `refused` runs instead when the host refused the call (status
+    // < 0). Inside `returned`, `free_host_buf` frees the host's result buffer and
+    // `skip_free` is the empty else-branch, chosen by the host's status.
     let free_host_buf = {
         let mut seq = builder.dangling_instr_seq(InstrSeqType::Simple(None));
         seq.instr(LocalGet { local: h_out_ptr })
@@ -1469,6 +1474,103 @@ fn emit_host_shim(module: &mut Module, p: &HostShimParams) -> FunctionId {
         seq.id()
     };
     let skip_free = builder.dangling_instr_seq(InstrSeqType::Simple(None)).id();
+
+    let returned = {
+        let mut seq = builder.dangling_instr_seq(InstrSeqType::Simple(None));
+        // h_out_ptr = i32.load entry [e_slots]
+        seq.instr(LocalGet { local: e_slots })
+            .instr(walrus::ir::Load {
+                memory: entry_mem,
+                kind: LoadKind::I32 { atomic: false },
+                arg: mem4,
+            })
+            .instr(LocalSet { local: h_out_ptr });
+
+        // h_out_len = i32.load entry [e_slots+4]
+        seq.instr(LocalGet { local: e_slots })
+            .instr(walrus::ir::Load {
+                memory: entry_mem,
+                kind: LoadKind::I32 { atomic: false },
+                arg: MemArg {
+                    align: 2,
+                    offset: 4,
+                },
+            })
+            .instr(LocalSet { local: h_out_len });
+
+        // c_out = component.__pack_alloc(h_out_len)
+        seq.instr(LocalGet { local: h_out_len })
+            .instr(Call { func: comp_alloc })
+            .instr(LocalTee { local: c_out })
+            // memory.copy dst=component src=entry : dst=c_out, src=h_out_ptr, len
+            .instr(LocalGet { local: h_out_ptr })
+            .instr(LocalGet { local: h_out_len })
+            .instr(MemoryCopy {
+                src: entry_mem,
+                dst: comp_mem,
+            });
+
+        // i32.store component [out_ptr_ptr] = c_out
+        seq.instr(LocalGet { local: out_ptr_ptr })
+            .instr(LocalGet { local: c_out })
+            .instr(Store {
+                memory: comp_mem,
+                kind: StoreKind::I32 { atomic: false },
+                arg: mem4,
+            });
+
+        // i32.store component [out_len_ptr] = h_out_len
+        seq.instr(LocalGet { local: out_len_ptr })
+            .instr(LocalGet { local: h_out_len })
+            .instr(Store {
+                memory: comp_mem,
+                kind: StoreKind::I32 { atomic: false },
+                arg: mem4,
+            });
+
+        // Free the host's result buffer (`h_out_ptr`, entry memory) IFF the host
+        // guest-allocated it. The raw host-import ABI signals ownership via the status:
+        //   status == 1 => host guest-allocated the return via entry.__pack_alloc, the
+        //                  guest (this bridge is that guest-side consumer) owns + frees it;
+        //   status == 0 => host wrote its own fixed scratch buffer — must NOT free it
+        //                  (that pointer was never handed out by entry.__pack_alloc).
+        // See packr-guest `__import_impl`, which frees on exactly the same condition.
+        // Without this, `h_out_ptr` leaked on the async / guest-allocated path — a
+        // GROWING leak (entry alloc is dlmalloc, not a bump) per residual host call.
+        seq.instr(LocalGet { local: status })
+            .instr(Const {
+                value: IrValue::I32(1),
+            })
+            .instr(Binop {
+                op: BinaryOp::I32Eq,
+            })
+            .instr(IfElse {
+                consequent: free_host_buf,
+                alternative: skip_free,
+            });
+        seq.id()
+    };
+
+    // A refused call wrote nothing to the entry's slots: what they hold is
+    // whatever the entry's allocator left in that block (for a free-list
+    // allocator like dlmalloc, its own pointers). Reading it as the result would allocate
+    // and copy a garbage length into the component (trapping, or clobbering its
+    // memory so its next call fails too; 0339). Give the component empty slots.
+    let refused = {
+        let mut seq = builder.dangling_instr_seq(InstrSeqType::Simple(None));
+        for slot in [out_ptr_ptr, out_len_ptr] {
+            seq.instr(LocalGet { local: slot })
+                .instr(Const {
+                    value: IrValue::I32(0),
+                })
+                .instr(Store {
+                    memory: comp_mem,
+                    kind: StoreKind::I32 { atomic: false },
+                    arg: mem4,
+                });
+        }
+        seq.id()
+    };
 
     let mut body = builder.func_body();
 
@@ -1507,55 +1609,17 @@ fn emit_host_shim(module: &mut Module, p: &HostShimParams) -> FunctionId {
         .instr(Call { func: host_import })
         .instr(LocalSet { local: status });
 
-    // h_out_ptr = i32.load entry [e_slots]
-    body.instr(LocalGet { local: e_slots })
-        .instr(walrus::ir::Load {
-            memory: entry_mem,
-            kind: LoadKind::I32 { atomic: false },
-            arg: mem4,
+    // status < 0: the host refused the call; otherwise marshal its result back.
+    body.instr(LocalGet { local: status })
+        .instr(Const {
+            value: IrValue::I32(0),
         })
-        .instr(LocalSet { local: h_out_ptr });
-
-    // h_out_len = i32.load entry [e_slots+4]
-    body.instr(LocalGet { local: e_slots })
-        .instr(walrus::ir::Load {
-            memory: entry_mem,
-            kind: LoadKind::I32 { atomic: false },
-            arg: MemArg {
-                align: 2,
-                offset: 4,
-            },
+        .instr(Binop {
+            op: BinaryOp::I32LtS,
         })
-        .instr(LocalSet { local: h_out_len });
-
-    // c_out = component.__pack_alloc(h_out_len)
-    body.instr(LocalGet { local: h_out_len })
-        .instr(Call { func: comp_alloc })
-        .instr(LocalTee { local: c_out })
-        // memory.copy dst=component src=entry : dst=c_out, src=h_out_ptr, len
-        .instr(LocalGet { local: h_out_ptr })
-        .instr(LocalGet { local: h_out_len })
-        .instr(MemoryCopy {
-            src: entry_mem,
-            dst: comp_mem,
-        });
-
-    // i32.store component [out_ptr_ptr] = c_out
-    body.instr(LocalGet { local: out_ptr_ptr })
-        .instr(LocalGet { local: c_out })
-        .instr(Store {
-            memory: comp_mem,
-            kind: StoreKind::I32 { atomic: false },
-            arg: mem4,
-        });
-
-    // i32.store component [out_len_ptr] = h_out_len
-    body.instr(LocalGet { local: out_len_ptr })
-        .instr(LocalGet { local: h_out_len })
-        .instr(Store {
-            memory: comp_mem,
-            kind: StoreKind::I32 { atomic: false },
-            arg: mem4,
+        .instr(IfElse {
+            consequent: refused,
+            alternative: returned,
         });
 
     // entry.__pack_free(e_in, in_len)
@@ -1569,27 +1633,6 @@ fn emit_host_shim(module: &mut Module, p: &HostShimParams) -> FunctionId {
             value: IrValue::I32(8),
         })
         .instr(Call { func: entry_free });
-
-    // Free the host's result buffer (`h_out_ptr`, entry memory) IFF the host
-    // guest-allocated it. The raw host-import ABI signals ownership via the status:
-    //   status == 1 => host guest-allocated the return via entry.__pack_alloc, the
-    //                  guest (this bridge is that guest-side consumer) owns + frees it;
-    //   status == 0 => host wrote its own fixed scratch buffer — must NOT free it
-    //                  (that pointer was never handed out by entry.__pack_alloc).
-    // See packr-guest `__import_impl`, which frees on exactly the same condition.
-    // Without this, `h_out_ptr` leaked on the async / guest-allocated path — a
-    // GROWING leak (entry alloc is dlmalloc, not a bump) per residual host call.
-    body.instr(LocalGet { local: status })
-        .instr(Const {
-            value: IrValue::I32(1),
-        })
-        .instr(Binop {
-            op: BinaryOp::I32Eq,
-        })
-        .instr(IfElse {
-            consequent: free_host_buf,
-            alternative: skip_free,
-        });
 
     // Return the ownership status to the calling component's `__import_impl`. On
     // success we return 1 (guest-allocated), NOT the host's raw status: `c_out`
