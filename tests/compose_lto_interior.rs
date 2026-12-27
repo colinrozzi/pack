@@ -107,9 +107,7 @@ fn compose_strips_internalized_import_when_metadata_is_interior() {
     // proves the interior slice is correct.
     let composite = compose(components, &links).expect("compose");
 
-    // Internalization sanity, checked at the wasm-import level (robust — unlike the
-    // static CGRF scan, which assumes the metadata sits at a segment's offset 0 and
-    // so can't read this interior layout). The `math` import must be gone (satisfied
+    // Internalization sanity, checked at the wasm-import level. The `math` import must be gone (satisfied
     // by the bridging shim), while the residual host import survives.
     let cmod = Module::from_buffer(&composite).expect("composite parses");
     let import_modules: Vec<String> = cmod.imports.iter().map(|i| i.module.clone()).collect();

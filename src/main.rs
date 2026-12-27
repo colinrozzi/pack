@@ -206,8 +206,7 @@ fn inspect_command(wasm_file: &PathBuf, show_hashes: bool, json: bool) -> anyhow
     let wasm_bytes = std::fs::read(wasm_file)
         .map_err(|e| anyhow::anyhow!("Failed to read {}: {}", wasm_file.display(), e))?;
 
-    // Scan the WASM binary's data segments for the CGRF metadata (no
-    // instantiation needed).
+    // Find the CGRF metadata in the WASM binary (no instantiation needed).
     let metadata_bytes = packr::metadata::find_cgrf_metadata(&wasm_bytes)
         .map_err(|e| anyhow::anyhow!("Failed to parse WASM: {}", e))?
         .ok_or_else(|| anyhow::anyhow!("No Pack metadata found in WASM file"))?;

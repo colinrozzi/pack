@@ -86,7 +86,10 @@ toml = "0.8"  # Parse the compose manifest (`packr compose <manifest>`)
 thiserror = "1.0"
 anyhow = "1.0"
 
-# Parse WASM data segments for `packr inspect` (CGRF metadata extraction)
+# Finds a package's interface in its wasm (`metadata::find_cgrf_metadata`)
+packr-core = { workspace = true }
+
+# Read a wasm's imports and exports for `packr verify`
 wasmparser = "0.219"
 
 # Component composition: the multi-memory merge post-pass (shim + rewire)

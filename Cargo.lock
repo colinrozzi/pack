@@ -896,6 +896,7 @@ dependencies = [
  "async-trait",
  "clap",
  "packr-abi",
+ "packr-core",
  "serde",
  "serde_json",
  "sha2",

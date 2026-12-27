@@ -9,6 +9,16 @@ use std::process::Command;
 /// Panics with cargo's output if the build fails: a broken package or a missing
 /// toolchain must fail the test, never skip it or fall back to an old wasm.
 pub fn build_package(dir: &str) -> Vec<u8> {
+    build(dir, true)
+}
+
+/// The same, as a plain `cargo build` makes it, without `--release`.
+#[allow(dead_code)] // not every test that includes this file uses it
+pub fn build_package_debug(dir: &str) -> Vec<u8> {
+    build(dir, false)
+}
+
+fn build(dir: &str, release: bool) -> Vec<u8> {
     // The repo root, also when a crate under `crates/` includes this file.
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -19,7 +29,8 @@ pub fn build_package(dir: &str) -> Vec<u8> {
     let target = root.join("target/fixtures");
 
     let output = Command::new("cargo")
-        .args(["build", "--release", "--target", "wasm32-unknown-unknown"])
+        .args(["build", "--target", "wasm32-unknown-unknown"])
+        .args(release.then_some("--release"))
         .arg("--manifest-path")
         .arg(&manifest)
         .arg("--target-dir")
@@ -43,7 +54,8 @@ pub fn build_package(dir: &str) -> Vec<u8> {
         .and_then(|rest| rest.strip_suffix('"'))
         .expect("the package's name");
     let wasm = target
-        .join("wasm32-unknown-unknown/release")
+        .join("wasm32-unknown-unknown")
+        .join(if release { "release" } else { "debug" })
         .join(format!("{}.wasm", name.replace('-', "_")));
     std::fs::read(&wasm).unwrap_or_else(|e| panic!("read {}: {e}", wasm.display()))
 }

@@ -41,6 +41,13 @@
 
 ### Fixed
 
+- **packr finds a package's interface wherever the linker put it.** It was found
+  only at the start of a data segment, but the linker merges a package's constants
+  in an order of its own. `packr inspect` said such a package had no metadata, and
+  `compose` linked it **without checking its interface hashes**. packr now follows
+  the address in `__pack_types`, so packages that are already built are found too,
+  and `--no-merge-data-segments` isn't needed. **A mismatched link that slipped
+  through before is now refused.**
 - **A trap while allocating a call's input ends the call.** When the guest's
   `__pack_alloc` trapped, the host wrote the input to a fixed address and called
   the function anyway, in the trapped instance. The call now fails with the
