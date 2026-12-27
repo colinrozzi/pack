@@ -890,7 +890,7 @@ checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
 name = "packr"
-version = "0.25.3"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "packr-abi"
-version = "0.25.3"
+version = "0.26.0"
 dependencies = [
  "hashbrown 0.14.5",
  "packr-derive",
@@ -921,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "packr-core"
-version = "0.25.3"
+version = "0.26.0"
 dependencies = [
  "async-trait",
  "packr-abi",
@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "packr-derive"
-version = "0.25.3"
+version = "0.26.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -942,7 +942,7 @@ dependencies = [
 
 [[package]]
 name = "packr-guest"
-version = "0.25.3"
+version = "0.26.0"
 dependencies = [
  "dlmalloc",
  "packr-abi",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "packr-guest-macros"
-version = "0.25.3"
+version = "0.26.0"
 dependencies = [
  "packr-abi",
  "proc-macro2",
@@ -962,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "packr-wasmtime"
-version = "0.25.3"
+version = "0.26.0"
 dependencies = [
  "async-trait",
  "packr-core",
@@ -973,7 +973,7 @@ dependencies = [
 
 [[package]]
 name = "packr-web"
-version = "0.25.3"
+version = "0.26.0"
 dependencies = [
  "js-sys",
  "packr-core",
