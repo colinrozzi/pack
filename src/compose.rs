@@ -46,7 +46,7 @@
 //! The design says a link is valid iff the consumer's import interface and the
 //! provider's export interface have matching Merkle interface hashes. Before
 //! wiring, [`verify_link_hashes`] statically reads each component's per-interface
-//! hashes from its `__pack_types` (`CGRF`) data segment (via
+//! hashes from its `__pack_types` (`CGRF`) metadata (via
 //! [`crate::metadata::find_cgrf_metadata`] + [`crate::metadata::decode_metadata_with_hashes`],
 //! no instantiation) and rejects any link whose two sides disagree — surfacing a
 //! signature drift at compose time instead of as a runtime mis-marshal. A link

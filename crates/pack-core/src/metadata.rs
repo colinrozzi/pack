@@ -1,7 +1,7 @@
 //! Read-side package metadata: CGRF decoding + interface hashing.
 //!
-//! Packages embed CGRF-encoded metadata in a wasm data segment (prefixed with
-//! [`CGRF_MAGIC`]). This module statically extracts and decodes that metadata
+//! Packages embed CGRF-encoded metadata (it starts with [`CGRF_MAGIC`]) in their
+//! wasm's data, and `__pack_types` answers with its address. This module statically extracts and decodes that metadata
 //! into the pact AST ([`packr_abi::types`]), and computes content-addressed
 //! Merkle-tree interface hashes for O(1) compatibility checking.
 //!
@@ -338,33 +338,130 @@ const TAG_SET: u32 = 23;
 // Metadata Decoding
 // ============================================================================
 
-/// The 4-byte magic (`CGRF`) that prefixes packr's metadata data segment.
+/// The 4-byte magic (`CGRF`) that starts packr's encoded metadata.
 pub const CGRF_MAGIC: [u8; 4] = [0x43, 0x47, 0x52, 0x46];
 
-/// Statically extract the CGRF `__pack_types` metadata bytes from a wasm module
-/// by scanning its data segments — no instantiation required. Returns `None` if
-/// the module carries no packr metadata segment (e.g. an older or non-packr
-/// module).
+/// Statically extract the CGRF `__pack_types` metadata bytes from a wasm module —
+/// no instantiation required. Returns `None` if the module carries no packr
+/// metadata (e.g. a non-packr module).
+///
+/// The linker may put the metadata anywhere in a data segment, among the package's
+/// other constants. `__pack_types` answers with its address, so that constant in its
+/// body is followed to the data. A module whose `__pack_types` doesn't lead to any is
+/// searched for a segment that starts with [`CGRF_MAGIC`].
+///
+/// The bytes start with the metadata and run to the end of its segment: other data
+/// may follow it, which [`decode_metadata`] ignores.
 pub fn find_cgrf_metadata(wasm: &[u8]) -> Result<Option<Vec<u8>>, wasmparser::BinaryReaderError> {
-    use wasmparser::{Parser, Payload};
+    use wasmparser::{ExternalKind, Parser, Payload, TypeRef};
 
+    let mut imported_funcs = 0;
+    let mut accessor = None;
+    let mut bodies = Vec::new();
+    let mut segments = Vec::new();
     for payload in Parser::new(0).parse_all(wasm) {
-        if let Payload::DataSection(reader) = payload? {
-            for data in reader {
-                let bytes = data?.data;
-                if bytes.len() >= 4 && bytes[0..4] == CGRF_MAGIC {
-                    return Ok(Some(bytes.to_vec()));
+        match payload? {
+            Payload::ImportSection(reader) => {
+                for import in reader {
+                    if matches!(import?.ty, TypeRef::Func(_)) {
+                        imported_funcs += 1;
+                    }
                 }
+            }
+            Payload::ExportSection(reader) => {
+                for export in reader {
+                    let export = export?;
+                    if export.name == "__pack_types" && export.kind == ExternalKind::Func {
+                        accessor = Some(export.index as usize);
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => bodies.push(body),
+            Payload::DataSection(reader) => {
+                for data in reader {
+                    segments.push(data?);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let body = accessor
+        .and_then(|index| index.checked_sub(imported_funcs))
+        .and_then(|index| bodies.get(index));
+    if let Some(body) = body {
+        if let Some(bytes) = metadata_named_by(body, &segments)? {
+            return Ok(Some(bytes.to_vec()));
+        }
+    }
+    Ok(segments
+        .iter()
+        .find(|segment| segment.data.starts_with(&CGRF_MAGIC))
+        .map(|segment| segment.data.to_vec()))
+}
+
+/// The metadata whose address is a constant in `__pack_types`'s body.
+fn metadata_named_by<'a>(
+    body: &wasmparser::FunctionBody<'_>,
+    segments: &[wasmparser::Data<'a>],
+) -> Result<Option<&'a [u8]>, wasmparser::BinaryReaderError> {
+    use wasmparser::Operator;
+
+    let mut constants = Vec::new();
+    // Each component of a composite has its own memory, with addresses that overlap
+    // the others'. The accessor writes its answer to the memory the metadata is in.
+    let mut memory = None;
+    for op in body.get_operators_reader()? {
+        match op? {
+            Operator::I32Const { value } => constants.push(value as u32),
+            Operator::I32Store { memarg } => memory = memory.or(Some(memarg.memory)),
+            _ => {}
+        }
+    }
+    let memory = memory.unwrap_or(0);
+
+    for segment in segments {
+        let Some(base) = segment_address(segment, memory)? else {
+            continue;
+        };
+        for constant in &constants {
+            let bytes = constant
+                .checked_sub(base)
+                .and_then(|offset| segment.data.get(offset as usize..));
+            if let Some(bytes) = bytes.filter(|bytes| bytes.starts_with(&CGRF_MAGIC)) {
+                return Ok(Some(bytes));
             }
         }
     }
     Ok(None)
 }
 
+/// Where a segment is put in `memory`: `None` if it isn't, or not at a constant address.
+fn segment_address(
+    segment: &wasmparser::Data<'_>,
+    memory: u32,
+) -> Result<Option<u32>, wasmparser::BinaryReaderError> {
+    use wasmparser::{DataKind, Operator};
+
+    match &segment.kind {
+        DataKind::Active {
+            memory_index,
+            offset_expr,
+        } if *memory_index == memory => {
+            let mut ops = offset_expr.get_operators_reader();
+            Ok(match (ops.read()?, ops.read()?) {
+                (Operator::I32Const { value }, Operator::End) => Some(value as u32),
+                _ => None,
+            })
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Extract and decode a wasm module's CGRF metadata into an [`Arena`].
 ///
 /// Convenience wrapper: runs [`find_cgrf_metadata`] then [`decode_metadata`].
-/// Returns `None` if the module carries no packr metadata segment.
+/// Returns `None` if the module carries no packr metadata.
 pub fn metadata_from_module(wasm: &[u8]) -> Result<Option<Arena>, MetadataError> {
     match find_cgrf_metadata(wasm).map_err(|e| MetadataError::WasmParse(e.to_string()))? {
         Some(bytes) => Ok(Some(decode_metadata(&bytes)?)),
@@ -376,7 +473,7 @@ pub fn metadata_from_module(wasm: &[u8]) -> Result<Option<Arena>, MetadataError>
 ///
 /// Convenience wrapper: runs [`find_cgrf_metadata`] then
 /// [`decode_metadata_with_hashes`]. Returns `None` if the module carries no
-/// packr metadata segment.
+/// packr metadata.
 pub fn metadata_with_hashes_from_module(
     wasm: &[u8],
 ) -> Result<Option<MetadataWithHashes>, MetadataError> {
