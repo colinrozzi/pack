@@ -52,3 +52,17 @@ dev shell.
 hide a broken package.
 
 *Decided 2026-12-25 (tickets t-2b38f4, t-38e611; #153).*
+
+## A performance test asserts what is the same on every run
+
+A test of how decode, or anything else, scales asserts on counts: allocations,
+bytes, instructions run. Time may be printed, never asserted.
+
+**Why:** a wall-clock check of decode's linearity turned main red when nothing was wrong.
+Time on a shared runner is unreliable.
+
+**So:** when such a test fails on time, don't widen the threshold; find a count that would
+catch the problem. `mailbox_decode_bench.rs` counts allocations, and
+`tests/decode_instructions.rs` counts a guest's instructions with wasmtime's fuel.
+
+*Decided 2026-12-27 (ticket t-72e694).*
