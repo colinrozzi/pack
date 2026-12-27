@@ -176,7 +176,7 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-packr-guest = "0.25"
+packr-guest = "0.26"
 
 [profile.release]
 opt-level = "s"
@@ -220,7 +220,7 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-packr-guest = "0.25"
+packr-guest = "0.26"
 
 [profile.release]
 opt-level = "s"
