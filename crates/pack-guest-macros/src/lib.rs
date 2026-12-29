@@ -528,7 +528,13 @@ pub fn export(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
-    expanded.into()
+    // The export name can come from the pact/ directory.
+    let trackers = pact_dir_trackers();
+    quote! {
+        #trackers
+        #expanded
+    }
+    .into()
 }
 
 /// Result of validating an export against Pact
@@ -883,7 +889,9 @@ pub fn import(attr: TokenStream, item: TokenStream) -> TokenStream {
     let sig = parse_macro_input!(item as ImportFnSignature);
 
     // If pact attribute is provided, validate and derive module/name
+    let mut trackers = quote! {};
     let (derived_module, derived_name) = if let Some(ref pact_path) = args.pact {
+        trackers = pact_dir_trackers();
         match validate_import_against_pact(pact_path) {
             Ok(result) => (result.module, result.import_name),
             Err(e) => {
@@ -1010,6 +1018,8 @@ pub fn import(attr: TokenStream, item: TokenStream) -> TokenStream {
         });
 
     let expanded = quote! {
+        #trackers
+
         #[link(wasm_import_module = #module)]
         extern "C" {
             #[link_name = #import_name]
@@ -1062,7 +1072,8 @@ pub fn import(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// # From the `pact/` directory
 ///
-/// With no argument, `pact!()` reads every `.pact` file under `pact/`.
+/// With no argument, `pact!()` reads every `.pact` file under `pact/`. Editing
+/// one triggers a rebuild; adding one doesn't, until something else does.
 ///
 /// # Cross-file imports
 ///
@@ -1157,7 +1168,9 @@ fn expand_pact(input: TokenStream) -> TokenStream {
     // Check if we have inline content or should read from files
     let input_str = input.to_string();
 
+    let mut dir_trackers = quote! {};
     let pact_content = if input_str.trim().is_empty() {
+        dir_trackers = pact_dir_trackers();
         // Read from pact/ directory
         match read_pact_files() {
             Ok(content) => content,
@@ -1208,6 +1221,7 @@ fn expand_pact(input: TokenStream) -> TokenStream {
     let trackers = build_dep_trackers(&used_paths);
 
     quote! {
+        #dir_trackers
         #trackers
         #generated
     }
@@ -1255,6 +1269,15 @@ fn build_dep_trackers(paths: &[std::path::PathBuf]) -> proc_macro2::TokenStream 
         quote! { const _: &[u8] = include_bytes!(#s); }
     });
     quote! { #(#entries)* }
+}
+
+/// [`build_dep_trackers`] for the files [`read_pact_files`] reads; nothing if
+/// there is no `pact/` directory. A file *added* to `pact/` isn't noticed until
+/// something else rebuilds the crate: stable Rust can track files, not
+/// directories.
+fn pact_dir_trackers() -> proc_macro2::TokenStream {
+    let files = pact_dir().and_then(|dir| find_pact_files(&dir));
+    build_dep_trackers(&files.unwrap_or_default())
 }
 
 /// A `pact!` invocation that points at an external definition file:
@@ -1358,7 +1381,9 @@ fn read_pact_file(path_str: &str) -> Result<(String, std::path::PathBuf), String
 pub fn world(input: TokenStream) -> TokenStream {
     let input_str = input.to_string();
 
+    let mut trackers = quote! {};
     let pact_content = if input_str.trim().is_empty() {
+        trackers = pact_dir_trackers();
         // Read from pact/ directory
         match read_pact_files() {
             Ok(content) => content,
@@ -1419,6 +1444,7 @@ pub fn world(input: TokenStream) -> TokenStream {
     let export_metadata = codegen::generate_export_metadata(&registry, world);
 
     quote::quote! {
+        #trackers
         #(#registry_types)*
         #types
         #imports
@@ -1427,8 +1453,8 @@ pub fn world(input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// Read all Pact files from the pact/ directory and pact/deps/ subdirectories
-fn read_pact_files() -> Result<String, String> {
+/// The crate's pact/ directory
+fn pact_dir() -> Result<std::path::PathBuf, String> {
     // Get the manifest directory (crate root)
     let manifest_dir =
         std::env::var("CARGO_MANIFEST_DIR").map_err(|_| "CARGO_MANIFEST_DIR not set")?;
@@ -1439,10 +1465,19 @@ fn read_pact_files() -> Result<String, String> {
         return Err(format!("pact/ directory not found at {:?}", pact_dir));
     }
 
+    Ok(pact_dir)
+}
+
+/// Read all Pact files from the pact/ directory and pact/deps/ subdirectories
+fn read_pact_files() -> Result<String, String> {
     let mut content = String::new();
 
-    // Read Pact files recursively (includes pact/deps/)
-    read_pact_files_recursive(&pact_dir, &mut content)?;
+    for path in find_pact_files(&pact_dir()?)? {
+        let file_content = std::fs::read_to_string(&path)
+            .map_err(|e| format!("Failed to read {:?}: {}", path, e))?;
+        content.push_str(&file_content);
+        content.push('\n');
+    }
 
     if content.is_empty() {
         return Err("No .pact files found in pact/ directory".to_string());
@@ -1451,8 +1486,9 @@ fn read_pact_files() -> Result<String, String> {
     Ok(content)
 }
 
-/// Recursively read Pact files from a directory
-fn read_pact_files_recursive(dir: &std::path::Path, content: &mut String) -> Result<(), String> {
+/// Find the Pact files in a directory, recursively (includes pact/deps/)
+fn find_pact_files(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut files = Vec::new();
     let entries =
         std::fs::read_dir(dir).map_err(|e| format!("Failed to read directory {:?}: {}", dir, e))?;
 
@@ -1462,18 +1498,15 @@ fn read_pact_files_recursive(dir: &std::path::Path, content: &mut String) -> Res
 
         if path.is_dir() {
             // Recurse into subdirectories (including deps/)
-            read_pact_files_recursive(&path, content)?;
+            files.extend(find_pact_files(&path)?);
         } else if let Some(ext) = path.extension() {
             if ext == "pact" {
-                let file_content = std::fs::read_to_string(&path)
-                    .map_err(|e| format!("Failed to read {:?}: {}", path, e))?;
-                content.push_str(&file_content);
-                content.push('\n');
+                files.push(path);
             }
         }
     }
 
-    Ok(())
+    Ok(files)
 }
 
 /// Arguments for the #[import_from] attribute - just a package name.
@@ -1724,7 +1757,8 @@ pub fn import_from(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// packr_guest::pack_types!(file = "actor.types");
 /// ```
 ///
-/// The file path is relative to the crate's `CARGO_MANIFEST_DIR`.
+/// The file path is relative to the crate's `CARGO_MANIFEST_DIR`. The file is
+/// registered as a build dependency, so editing it triggers a rebuild.
 ///
 /// # Type names
 ///
@@ -1737,9 +1771,13 @@ pub fn pack_types(input: TokenStream) -> TokenStream {
     let input_str = input.to_string();
 
     // Check if this is a file reference: file = "path"
+    let mut trackers = quote! {};
     let content = if input_str.trim().starts_with("file") {
         match parse_file_reference(&input_str) {
-            Ok(c) => c,
+            Ok((content, path)) => {
+                trackers = build_dep_trackers(&[path]);
+                content
+            }
             Err(e) => {
                 return syn::Error::new(proc_macro2::Span::call_site(), e)
                     .to_compile_error()
@@ -1762,6 +1800,8 @@ pub fn pack_types(input: TokenStream) -> TokenStream {
             let len = bytes.len();
 
             let expanded = quote! {
+                #trackers
+
                 #[doc(hidden)]
                 static __PACK_TYPES_DATA: [u8; #len] = [#(#byte_literals),*];
 
@@ -1783,8 +1823,10 @@ pub fn pack_types(input: TokenStream) -> TokenStream {
     }
 }
 
-/// Parse a file reference like `file = "path/to/file.types"` and read the file content.
-fn parse_file_reference(input: &str) -> Result<String, String> {
+/// Parse a file reference like `file = "path/to/file.types"` and read the file.
+/// Returns its content and its path, so the caller can register it as a build
+/// dependency.
+fn parse_file_reference(input: &str) -> Result<(String, std::path::PathBuf), String> {
     // Parse: file = "path"
     let input = input.trim();
 
@@ -1812,8 +1854,9 @@ fn parse_file_reference(input: &str) -> Result<String, String> {
 
     let full_path = std::path::Path::new(&manifest_dir).join(path);
 
-    std::fs::read_to_string(&full_path)
-        .map_err(|e| format!("failed to read '{}': {}", full_path.display(), e))
+    let content = std::fs::read_to_string(&full_path)
+        .map_err(|e| format!("failed to read '{}': {}", full_path.display(), e))?;
+    Ok((content, full_path))
 }
 
 fn parse_and_encode_metadata(input: &str) -> Result<Vec<u8>, String> {

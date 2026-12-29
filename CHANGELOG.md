@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Editing a `.pact` file rebuilds the package that reads it.**
+  `pack_types!(file = "...")` didn't tell cargo about its file, so a build after
+  editing only the `.pact` kept the old interface in the wasm. Nor did the readers
+  of the `pact/` directory: `world!()`, `pact!()`, `#[export]` and
+  `#[import(pact = "...")]`. Build scripts no longer need to `touch` sources.
+  Adding a file to `pact/` still isn't noticed until something else rebuilds the
+  package.
+
 ## v0.26.0 (2026-12-27)
 
 ### Changed (BREAKING)
