@@ -1,6 +1,11 @@
 # Pack
 
-A WebAssembly package runtime with extended WIT support for recursive data types.
+Pack builds, composes and runs **packs**: WebAssembly modules that carry their typed
+interface. Interfaces are written in Pact, which extends WIT with recursive data types.
+
+A pack is named `pack:<name>@<version>`, or by its content, `pack:sha256:<hex>`.
+`packr` is the tool that makes them. The app to distribute them,
+[pack-registry](https://github.com/colinrozzi/pack-registry), isn't built yet.
 
 **[PRINCIPLES.md](PRINCIPLES.md)** holds the decisions that shape this project, with the reason for each. Read it before changing how things work.
 
@@ -75,10 +80,10 @@ See [docs/TYPE-SYSTEM.md](docs/TYPE-SYSTEM.md) for the whole type system, and
 │                       Pack Runtime                           │
 │                                                             │
 │  ┌─────────────────────────────────────────────────────┐   │
-│  │                  Package Layer                       │   │
+│  │                  Pack Layer                          │   │
 │  │                                                      │   │
 │  │   • Pact parsing (standard + recursive)             │   │
-│  │   • Package instantiation and linking               │   │
+│  │   • Pack instantiation and linking                  │   │
 │  │   • Host function binding                           │   │
 │  └─────────────────────────────────────────────────────┘   │
 │                           │                                 │
@@ -139,12 +144,12 @@ See [docs/INTERFACE-HASHING.md](docs/INTERFACE-HASHING.md) for details.
 | `packr-wasmtime` | Native backend (wasmtime) |
 | `packr-web` | Browser backend (JS `WebAssembly`), tested in Node; not on crates.io yet |
 | `packr-derive` | Derive macros for automatic Value conversion |
-| `packr-guest` | Guest-side helpers for writing WASM packages |
+| `packr-guest` | Guest-side helpers for writing WASM packs |
 | `packr-guest-macros` | Proc macros (`#[export]`, `#[import]`, `pack_types!`) |
 
 ## Getting started
 
-You will write two packages, build them, look at their interfaces, and compose
+You will write two packs, build them, look at their interfaces, and compose
 them into one wasm. CI follows these steps (`tests/readme`), so they work as
 written.
 
@@ -160,9 +165,9 @@ cargo install packr    # wasm-merge must be on your PATH
 With nix, `nix profile install github:colinrozzi/pack` installs `packr` with
 `wasm-merge` included.
 
-### Write two packages
+### Write two packs
 
-A package is a `no_std` Rust crate built as a `cdylib`. `pack_types!` declares its
+A pack is written as a `no_std` Rust crate, built as a `cdylib`. `pack_types!` declares its
 interface, which is embedded in the wasm. `math` exports a function:
 
 <!-- file: math/Cargo.toml -->
@@ -258,7 +263,7 @@ fn run(n: i64) -> i64 {
 
 ### Build and inspect them
 
-Each package is a plain `cargo build`:
+Each pack is a plain `cargo build`:
 
 <!-- run -->
 ```sh
@@ -399,9 +404,9 @@ In `pack_types!`, a type that refers to itself by name, or two types that refer 
 each other, currently crash the compiler. Use `self` for the first; the second has no
 workaround yet.
 
-More examples, all built in CI: [`packages/hello`](packages/hello) (a host import),
-[`packages/message-server-actor`](packages/message-server-actor) (a stateful Theater
-actor), [`packages/pact-from-file`](packages/pact-from-file) (an interface kept in
+More examples, all built in CI: [`packs/hello`](packs/hello) (a host import),
+[`packs/message-server-actor`](packs/message-server-actor) (a stateful Theater
+actor), [`packs/pact-from-file`](packs/pact-from-file) (an interface kept in
 its own `.pact` file), and [docs/generics.md](docs/generics.md) for generic types and
 interfaces.
 
@@ -414,9 +419,9 @@ pack/
 │   ├── bin/pact.rs         # pact (works on .pact files)
 │   ├── compose.rs          # composition
 │   ├── abi/                # graph-encoded ABI (CGRF format)
-│   └── runtime/            # running packages and binding host functions
+│   └── runtime/            # running packs and binding host functions
 ├── crates/                 # the crates in the table above
-├── packages/               # wasm packages, mostly test fixtures
+├── packs/                  # wasm packs, mostly test fixtures
 ├── tests/                  # integration tests
 ├── tools/                  # one-off tools
 └── docs/                   # design docs; docs/history holds retired ones
@@ -447,7 +452,7 @@ Not done:
 ## Related projects
 
 - [Theater](https://github.com/colinrozzi/theater) — an actor runtime built on Pack
-- [Wisp and Granite](https://github.com/colinrozzi/wisp) — languages that compile to Pack packages
+- [Wisp and Granite](https://github.com/colinrozzi/wisp) — languages that compile to packs
 - [WebAssembly Component Model](https://github.com/WebAssembly/component-model)
 
 ## Licence

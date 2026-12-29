@@ -65,7 +65,7 @@ pub const OUTPUT_BUFFER_OFFSET: usize = 16 * 1024;
 
 /// Max size of a host-function return written to the fixed, host-owned scratch
 /// buffer (`OUTPUT_BUFFER_OFFSET+8`). Only the SYNC host-fn path uses that buffer
-/// and it lives in low memory below the PIC package base, so this stays a
+/// and it lives in low memory below the PIC pack base, so this stays a
 /// conservative fail-safe. The ASYNC path guest-allocates on the heap and is
 /// UNBOUNDED — that is where theater's large returns ride.
 pub const OUTPUT_BUFFER_CAPACITY: usize = 32 * 1024;
@@ -168,7 +168,7 @@ impl From<RuntimeError> for LinkerError {
 /// Used by typed host functions to access state and perform memory operations.
 pub struct Ctx<'a, T> {
     caller: Caller<'a, T>,
-    /// The host-owned shared memory. PIC packages don't export their memory, so
+    /// The host-owned shared memory. PIC packs don't export their memory, so
     /// the loader provides it here. `None` falls back to the exported "memory".
     memory: Option<Memory>,
 }
@@ -298,7 +298,7 @@ pub struct HostLinkerBuilder<'a, T> {
     engine: &'a Engine,
     error_handler: Option<ErrorHandler>,
     interceptor: Option<Arc<dyn CallInterceptor>>,
-    /// Host-owned shared memory for PIC packages (they don't export memory).
+    /// Host-owned shared memory for PIC packs (they don't export memory).
     memory: Option<Memory>,
     _marker: PhantomData<T>,
 }
@@ -317,7 +317,7 @@ impl<'a, T> HostLinkerBuilder<'a, T> {
     }
 
     /// Provide the host-owned shared memory used for host-function arg/return
-    /// marshalling. Required for PIC packages (which do not export memory);
+    /// marshalling. Required for PIC packs (which do not export memory);
     /// applies uniformly to every typed host function registered here.
     pub fn with_memory(&mut self, memory: Memory) -> &mut Self {
         self.memory = Some(memory);
@@ -449,7 +449,7 @@ pub struct InterfaceBuilder<'a, 'b, T> {
 }
 
 /// Resolve the guest memory for a host-function call: the host-owned handle if
-/// present (PIC packages don't export memory), else the caller's exported one.
+/// present (PIC packs don't export memory), else the caller's exported one.
 fn resolve_caller_memory<T>(
     caller: &mut Caller<'_, T>,
     provided: Option<Memory>,
@@ -460,8 +460,8 @@ fn resolve_caller_memory<T>(
 /// Hand a `Value` back to the guest: encode it into the reserved host-return
 /// buffer and write (ptr, len) into the caller's result slots. The buffer sits
 /// at a fixed low offset that is safe for both legacy modules (their reserved
-/// I/O region) and PIC packages (the guard region *below* the package's
-/// `__memory_base`, so it can't corrupt package or allocator state). Host calls
+/// I/O region) and PIC packs (the guard region *below* the pack's
+/// `__memory_base`, so it can't corrupt pack or allocator state). Host calls
 /// are sequential — the guest reads each result before its next host call — so
 /// one buffer suffices. Bounded by `OUTPUT_BUFFER_CAPACITY`.
 ///

@@ -443,7 +443,7 @@ pub fn encode_metadata(
     ];
 
     // Interface-level generic parameters. Emitted only when present, so a
-    // non-generic package encodes byte-identically to before this field existed.
+    // non-generic pack encodes byte-identically to before this field existed.
     // Format matches the host decoder (`decode_type_param_list` in
     // pack/src/metadata.rs): a list of `{name}` records.
     if !type_params.is_empty() {

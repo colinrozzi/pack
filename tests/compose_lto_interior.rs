@@ -21,7 +21,7 @@ use packr::compose::{compose, Component, GraphLink};
 use walrus::{ir::Value as IrValue, ConstExpr, DataKind, Module};
 
 mod common;
-use common::build_package;
+use common::build_pack;
 
 /// Rewrite `entry_wasm` so its CGRF metadata sits at a *non-zero* offset within its
 /// data segment, mimicking the LTO-merged `.rodata` layout. Lowering the segment
@@ -69,8 +69,8 @@ fn force_metadata_interior(entry_wasm: &[u8], pad: i32) -> (Vec<u8>, i32) {
 
 #[test]
 fn compose_strips_internalized_import_when_metadata_is_interior() {
-    let entry = build_package("comp-actor");
-    let math = build_package("math-real");
+    let entry = build_pack("comp-actor");
+    let math = build_pack("math-real");
 
     // Force the entry's metadata interior (rel > 0). This is the layout the pre-fix
     // strip could not locate.

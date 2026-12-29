@@ -1,5 +1,5 @@
 {
-  description = "Pack - A WebAssembly package runtime with extended WIT support for recursive types";
+  description = "Pack - Composes and runs packs: WebAssembly modules that carry their typed interface";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -110,7 +110,7 @@
           '';
 
           meta = with pkgs.lib; {
-            description = "A WebAssembly package runtime with extended WIT support for recursive types";
+            description = "Composes and runs packs: WebAssembly modules that carry their typed interface";
             homepage = "https://github.com/colinrozzi/pack";
             license = with licenses; [ mit asl20 ];
           };
@@ -174,7 +174,7 @@
           # regex tied to $CURRENT silently skipped them.
           ${pkgs.gnused}/bin/sed -i -E "s/version = \"[^\"]+\", path = \"crates\//version = \"$NEW\", path = \"crates\//g" Cargo.toml
 
-          # The version the README tells new packages to depend on
+          # The version the README tells new packs to depend on
           ${pkgs.gnused}/bin/sed -i -E "s/^packr-guest = \"[0-9.]+\"/packr-guest = \"$MAJOR.$MINOR\"/" README.md
 
           # Update Cargo.lock

@@ -2,7 +2,7 @@
 //!
 //! This crate provides encoding and decoding for recursive data types
 //! using a graph-based binary format. It's `no_std` compatible for use
-//! in WASM packages.
+//! in WASM packs.
 //!
 //! # Derive Macros
 //!
@@ -346,7 +346,7 @@ pub fn decode_shared(bytes: &[u8]) -> Result<Value, AbiError> {
 
 /// Decode a value from the *prefix* of `bytes`, returning the value and the
 /// number of bytes consumed. Tolerates trailing bytes — useful when the value is
-/// embedded in a larger buffer, e.g. package `__pack_types` metadata that sits at
+/// embedded in a larger buffer, e.g. pack `__pack_types` metadata that sits at
 /// the start of a data segment followed by other static data.
 pub fn decode_prefix(bytes: &[u8]) -> Result<(Value, usize), AbiError> {
     let limits = Limits::default();

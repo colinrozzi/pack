@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 mod common;
-use common::build_package;
+use common::build_pack;
 
 fn memory_count(wasm: &[u8]) -> usize {
     walrus::Module::from_buffer(wasm)
@@ -30,8 +30,8 @@ fn memory_count(wasm: &[u8]) -> usize {
 
 #[tokio::test]
 async fn compose_theater_actor_init_drives_cross_component_call() {
-    let app = build_package("comp-actor");
-    let math = build_package("math-real");
+    let app = build_pack("comp-actor");
+    let math = build_pack("math-real");
 
     let components = vec![
         Component {

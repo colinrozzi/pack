@@ -11,7 +11,7 @@ use packr::compose::{compose_pair, Link};
 use packr::runtime::Runtime;
 
 mod common;
-use common::build_package;
+use common::build_pack;
 
 /// Count the memories in a wasm module via walrus (a dependency already present).
 fn memory_count(wasm: &[u8]) -> usize {
@@ -21,8 +21,8 @@ fn memory_count(wasm: &[u8]) -> usize {
 
 #[test]
 fn compose_pair_double_across_two_memories() {
-    let consumer = build_package("comp-app");
-    let provider = build_package("math-real");
+    let consumer = build_pack("comp-app");
+    let provider = build_pack("math-real");
 
     // `math-real` exports `double` under the bare name `double`.
     let link = Link {

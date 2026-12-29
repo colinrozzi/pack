@@ -1,4 +1,4 @@
-//! Proc macros for Pack guest packages.
+//! Proc macros for writing packs.
 //!
 //! Provides the `#[export]` and `#[import]` attribute macros for easily
 //! exporting and importing functions with the correct WASM calling convention.
@@ -1509,18 +1509,18 @@ fn find_pact_files(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Str
     Ok(files)
 }
 
-/// Arguments for the #[import_from] attribute - just a package name.
+/// Arguments for the #[import_from] attribute - just a pack name.
 struct ImportFromArgs {
-    /// Package name to import from
-    package: String,
+    /// Pack name to import from
+    pack: String,
     /// Optional function name override
     name: Option<String>,
 }
 
 impl Parse for ImportFromArgs {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        // First argument is the package name (required)
-        let package: LitStr = input.parse()?;
+        // First argument is the pack name (required)
+        let pack: LitStr = input.parse()?;
         let mut name = None;
 
         // Optional: , name = "custom_name"
@@ -1539,26 +1539,26 @@ impl Parse for ImportFromArgs {
         }
 
         Ok(ImportFromArgs {
-            package: package.value(),
+            pack: pack.value(),
             name,
         })
     }
 }
 
-/// Import a function from another package in a composition.
+/// Import a function from another pack in a composition.
 ///
 /// This macro generates a wrapper function for calling functions exported by
-/// other packages when using `CompositionBuilder` to wire packages together.
+/// other packs when using `CompositionBuilder` to wire packs together.
 ///
 /// Unlike `#[import]` which imports from the host runtime, `#[import_from]`
-/// imports from another composed package.
+/// imports from another composed pack.
 ///
 /// # Example
 ///
 /// ```ignore
 /// use packr_guest::{import_from, export, Value};
 ///
-/// // Import the "double" function from the "math" package
+/// // Import the "double" function from the "math" pack
 /// #[import_from("math")]
 /// fn double(n: i64) -> i64;
 ///
@@ -1598,7 +1598,7 @@ pub fn import_from(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as ImportFromArgs);
     let sig = parse_macro_input!(item as ImportFnSignature);
 
-    let package = &args.package;
+    let pack = &args.pack;
     let import_name = args.name.unwrap_or_else(|| sig.fn_name.to_string());
 
     let fn_name = &sig.fn_name;
@@ -1606,7 +1606,7 @@ pub fn import_from(attr: TokenStream, item: TokenStream) -> TokenStream {
     let output = &sig.output;
 
     // Generate a unique name for the raw import
-    let raw_fn_name = Ident::new(&format!("__raw_pkg_import_{}", fn_name), fn_name.span());
+    let raw_fn_name = Ident::new(&format!("__raw_pack_import_{}", fn_name), fn_name.span());
 
     // Extract parameter names and types
     let params: Vec<_> = sig.inputs.iter().collect();
@@ -1668,7 +1668,7 @@ pub fn import_from(attr: TokenStream, item: TokenStream) -> TokenStream {
     // Use FromValue::from_value() (like `#[import]` and `#[export]` do) so nested
     // `Option`/`Result` return types decode — the composite ABI implements
     // `FromValue` for those but not `TryFrom<Value>`, so `try_into()` forced every
-    // consumer of a `Result`-returning package function to write a newtype shim.
+    // consumer of a `Result`-returning pack function to write a newtype shim.
     let body = if has_return {
         quote! {
             let input = #input_construction;
@@ -1680,7 +1680,7 @@ pub fn import_from(attr: TokenStream, item: TokenStream) -> TokenStream {
             );
             match packr_guest::FromValue::from_value(result) {
                 Ok(v) => v,
-                Err(_) => panic!("failed to convert import result from package '{}'", #package),
+                Err(_) => panic!("failed to convert import result from pack '{}'", #pack),
             }
         }
     } else {
@@ -1704,7 +1704,7 @@ pub fn import_from(attr: TokenStream, item: TokenStream) -> TokenStream {
         });
 
     let expanded = quote! {
-        #[link(wasm_import_module = #package)]
+        #[link(wasm_import_module = #pack)]
         extern "C" {
             #[link_name = #import_name]
             fn #raw_fn_name(in_ptr: i32, in_len: i32, out_ptr: i32, out_cap: i32) -> i32;
@@ -1718,7 +1718,7 @@ pub fn import_from(attr: TokenStream, item: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-/// Embed type metadata describing this package's imports and exports.
+/// Embed type metadata describing this pack's imports and exports.
 ///
 /// This macro generates a static byte array containing CGRF-encoded metadata
 /// and a `__pack_types` export function that returns a pointer to it.
@@ -2449,7 +2449,7 @@ mod tests {
     #[test]
     fn non_generic_omits_type_params_field() {
         // No interface parameter => no `type-params` field at all, so a
-        // non-generic package is byte-identical to before this change.
+        // non-generic pack is byte-identical to before this change.
         let src = "exports { ping: func() -> bool }";
         let bytes = parse_and_encode_metadata(src).expect("parse plain interface");
         assert!(decoded_type_params(&bytes).is_empty());

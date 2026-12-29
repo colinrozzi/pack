@@ -66,7 +66,7 @@ fn echo_instructions(module: &Module, value: &Value) -> u64 {
 #[test]
 fn decode_instructions_are_linear() {
     let engine = Engine::new(Config::new().consume_fuel(true)).unwrap();
-    let module = Module::new(&engine, common::build_package("echo")).unwrap();
+    let module = Module::new(&engine, common::build_pack("echo")).unwrap();
 
     // A message costs no more in a long list than in the shortest. Quadratic work
     // would cost up to 64x more.

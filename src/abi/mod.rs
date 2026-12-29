@@ -1,6 +1,6 @@
 //! ABI: Type Encoding and Decoding
 //!
-//! Handles marshaling data between host and WASM packages.
+//! Handles marshaling data between host and WASM packs.
 //!
 //! - All types use a graph-encoded ABI (schema-aware)
 
@@ -161,7 +161,7 @@ pub fn decode(bytes: &[u8]) -> Result<Value, AbiError> {
 /// number of bytes consumed.
 ///
 /// Unlike [`decode`], this tolerates trailing bytes — useful when the value is
-/// embedded in a larger buffer, e.g. package `__pack_types` metadata that sits at
+/// embedded in a larger buffer, e.g. pack `__pack_types` metadata that sits at
 /// the start of a data segment followed by other static data.
 pub fn decode_prefix(bytes: &[u8]) -> Result<(Value, usize), AbiError> {
     let limits = Limits::default();

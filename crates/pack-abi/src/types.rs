@@ -2,7 +2,7 @@
 //!
 //! This module provides a unified type representation used across Pack:
 //! - Design-time (parsing, validation)
-//! - Runtime metadata (embedded in WASM packages)
+//! - Runtime metadata (embedded in WASM packs)
 //! - ABI encoding/decoding
 //!
 //! Key design decisions:
@@ -96,7 +96,7 @@ impl Arena {
         self.functions.iter().find(|f| f.name == name)
     }
 
-    /// Get all imported functions from this package arena.
+    /// Get all imported functions from this pack arena.
     ///
     /// Returns functions from the "imports" child arena, flattened across interfaces.
     /// Each function includes its interface name in the `interface` field.
@@ -120,7 +120,7 @@ impl Arena {
             .unwrap_or_default()
     }
 
-    /// Get all exported functions from this package arena.
+    /// Get all exported functions from this pack arena.
     ///
     /// Returns functions from the "exports" child arena, flattened across interfaces.
     /// Each function includes its interface name in the `interface` field.

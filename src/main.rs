@@ -1,7 +1,7 @@
-//! Pack CLI - tools for working with Pack packages
+//! Pack CLI - tools for working with packs
 //!
 //! Commands:
-//!   packr inspect <wasm>       - Display a package's metadata
+//!   packr inspect <wasm>       - Display a pack's metadata
 
 use clap::{Parser, Subcommand};
 use packr::compose::{compose, Component, GraphLink};
@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(name = "packr", version)]
-#[command(about = "Tools for working with Pack packages", long_about = None)]
+#[command(about = "Tools for working with packs", long_about = None)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -19,7 +19,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Inspect a WASM package and display its metadata
+    /// Inspect a WASM pack and display its metadata
     Inspect {
         /// Path to the WASM file
         wasm_file: PathBuf,

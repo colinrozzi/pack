@@ -77,7 +77,7 @@ impl core::fmt::Display for ValueType {
     }
 }
 
-/// A runtime value that can be passed across package boundaries
+/// A runtime value that can be passed across pack boundaries
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Value {

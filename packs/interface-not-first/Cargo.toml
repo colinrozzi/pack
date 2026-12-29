@@ -1,0 +1,16 @@
+[package]
+name = "interface-not-first"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+packr-guest = { path = "../../crates/pack-guest" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+# One unit, so its constants are laid out in one order, by symbol name.
+codegen-units = 1

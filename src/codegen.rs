@@ -433,8 +433,8 @@ mod tests {
     #[test]
     fn codegen_emits_graphvalue_codec_on_records_and_variants() {
         // Generated types must carry the GraphValue codec (derive + graph crate
-        // attr) so a pact-generated package actually SERIALIZES, not just
-        // declares types. The mesh:control app-to-app package depends on exactly
+        // attr) so a pact-generated pack actually SERIALIZES, not just
+        // declares types. The mesh:control app-to-app pack depends on exactly
         // this — regressing to declaration-only output would silently break it.
         let src = r#"
             interface control {

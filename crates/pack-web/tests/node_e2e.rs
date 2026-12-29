@@ -7,7 +7,7 @@
 //! imports nothing) — embedded because the test itself runs inside wasm and
 //! can't shell out to build it. Rebuild it with:
 //!   RUSTFLAGS="-C link-arg=--export-memory -C link-arg=--no-entry" \
-//!     cargo build --manifest-path packages/math-real/Cargo.toml \
+//!     cargo build --manifest-path packs/math-real/Cargo.toml \
 //!     --target wasm32-unknown-unknown --release
 
 #![cfg(target_arch = "wasm32")]

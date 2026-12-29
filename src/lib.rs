@@ -1,4 +1,4 @@
-//! Composite: A package runtime with extended Pact support
+//! Composite: A runtime for packs, with extended Pact support
 //!
 //! This runtime extends the WebAssembly Component Model with support for
 //! recursive data types, enabling natural representation of tree structures
@@ -13,7 +13,7 @@
 //! │  types     - Unified type system        │
 //! │  parser    - Extended Pact parsing       │
 //! │  abi       - Type encoding/decoding     │
-//! │  runtime   - Package instantiation      │
+//! │  runtime   - Pack instantiation         │
 //! │                                         │
 //! ├─────────────────────────────────────────┤
 //! │       WASM Execution (wasmtime)         │
@@ -70,10 +70,13 @@ pub use metadata::{
     hash_function_from_sig_in, hash_interface, hash_list, hash_option, hash_record, hash_result,
     hash_tuple, hash_type, hash_type_in, hash_variant, validate_value_in_type_space, Binding,
     CaseDesc, FieldDesc, FunctionSignature, InterfaceHash, MetadataError, MetadataWithHashes,
-    PackageMetadata, ParamSignature, TypeDesc, TypeHash, TypeValidationError, HASH_BOOL, HASH_CHAR,
+    PackMetadata, ParamSignature, TypeDesc, TypeHash, TypeValidationError, HASH_BOOL, HASH_CHAR,
     HASH_F32, HASH_F64, HASH_FLAGS, HASH_S16, HASH_S32, HASH_S64, HASH_S8, HASH_STRING, HASH_U16,
     HASH_U32, HASH_U64, HASH_U8,
 };
+// The old name, until 0.28.0.
+#[allow(deprecated)]
+pub use metadata::PackageMetadata;
 pub use parser::{
     parse_pact, parse_pact_dir, parse_pact_dir_with_registry, parse_pact_file, Interface,
     InterfaceAlias, InterfacePath, InterfaceTypes, Metadata, MetadataValue, PactExport,

@@ -296,7 +296,7 @@ fn verify_link_hashes(components: &[Component], links: &[GraphLink]) -> Result<(
 }
 
 /// Find the arena describing interface `iface` within `section` ("imports" or
-/// "exports") of a decoded package arena.
+/// "exports") of a decoded pack arena.
 fn interface_arena<'a>(
     arena: &'a crate::types::Arena,
     section: &str,
@@ -1814,9 +1814,9 @@ mod generic_link_tests {
         let mut imports = Arena::new("imports");
         imports.add_child(fs);
         imports.add_child(gone);
-        let mut package = Arena::new("package");
-        package.add_child(imports);
-        let cgrf = encode_metadata_with_hashes(&package).unwrap();
+        let mut pack = Arena::new("package");
+        pack.add_child(imports);
+        let cgrf = encode_metadata_with_hashes(&pack).unwrap();
         let before = decode_metadata_with_hashes(&cgrf).unwrap();
 
         // the entry: its metadata at 1024, and __pack_types answering [1024, len]
@@ -1891,7 +1891,7 @@ mod generic_link_tests {
     use crate::metadata::MetadataWithHashes;
     use crate::types::{Arena, Function, Param, Type, TypeParam};
 
-    /// Build a one-interface package metadata: `section` is "imports"/"exports",
+    /// Build a one-interface pack metadata: `section` is "imports"/"exports",
     /// `type_params` are the interface-level generics (empty = concrete).
     fn meta(
         section: &str,

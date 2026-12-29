@@ -27,7 +27,7 @@ from four pieces:
   only over types.
 - **Structural compatibility** by hash, which pack already has.
 
-The motive was one type system for two kinds of deployment. Packages in one
+The motive was one type system for two kinds of deployment. Packs in one
 process could pass each other functions and handles; actors can only send each
 other data. A rich type system would describe both, and a constraint like
 `serializable` would mark the interfaces that may cross an actor boundary.
@@ -266,14 +266,14 @@ Trait implementation resolution must be deterministic:
 - At most one applicable impl per fully concrete trait predicate.
 - Overlapping impl heads are rejected. No specialization.
 - Orphan rule: either the trait or the type must be defined in the current
-  package. This prevents downstream coherence breakage when packages are
+  pack. This prevents downstream coherence breakage when packs are
   composed independently.
 
 ## The old constraint syntax
 
 The trait syntax above would replace an older form, `type s: serializable`,
 which named an interface the parameter's type "must satisfy". It was parsed and
-stored in package metadata but never checked, and nothing defined what it means
+stored in pack metadata but never checked, and nothing defined what it means
 for a *type* to satisfy an *interface*. It is now an error.
 
 ## Deployment Constraints
@@ -354,7 +354,7 @@ interface transformer<A, B> {
     }
 }
 
-// transformer can be used between in-process packages
+// transformer can be used between in-process packs
 // transformer CANNOT be used across actor boundaries (func is not serializable)
 // The type system catches this at interface instantiation, not at runtime
 ```
@@ -466,7 +466,7 @@ transform rpc<I> = wrap<I, result<_, rpc-error>> + {
     }
 }
 
-// async wraps in future — for in-process packages
+// async wraps in future — for in-process packs
 transform async<I> = wrap<I, future>
 
 // observable wraps in a stream
@@ -538,7 +538,7 @@ parameters).
 
 ## Example: a higher-order interface
 
-A package that operates on functions — only usable in-process:
+A pack that operates on functions — only usable in-process:
 
 ```pact
 interface combinators<A, B, C> {
@@ -667,7 +667,7 @@ trait-constrained programs, determinism depends on coherence guarantees.
 #### Orphan-style locality (open)
 
 Open decision: whether to require that either trait or target type constructor is
-owned by the current package/module to prevent downstream coherence breakage.
+owned by the current pack/module to prevent downstream coherence breakage.
 
 ### Interfaces as Algebraic Objects
 

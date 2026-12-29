@@ -205,7 +205,7 @@ interface state-machine {
 ```
 
 There is no syntax for applying one, like `state-machine<u64>`. The parameter is
-filled in when packages are composed: the generic side of a link is matched
+filled in when packs are composed: the generic side of a link is matched
 against a concrete implementation, and each parameter must come out as the same
 type everywhere it's used. One side of the link has to be concrete. See
 [`generics.md`](generics.md#generic-interfaces--composition).
@@ -240,7 +240,7 @@ an unknown interface.
 
 ## Compatibility
 
-Two packages can be linked if their interfaces have the same hash. The hash is
+Two packs can be linked if their interfaces have the same hash. The hash is
 structural:
 
 - Names of records, variants and aliases don't count. Field, case, function and

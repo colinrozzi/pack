@@ -6,7 +6,7 @@ use packr::abi::{Value, ValueType};
 use packr::Runtime;
 
 mod common;
-use common::build_package;
+use common::build_pack;
 
 /// A minimal WAT module that exports an `add` function
 const ADD_MODULE: &str = r#"
@@ -409,22 +409,22 @@ fn graph_abi_echo_nested() {
 }
 
 // ============================================================================
-// Rust package tests
+// Rust pack tests
 // ============================================================================
 
-/// Load the Rust-compiled echo package
-fn load_rust_echo_package() -> Vec<u8> {
-    build_package("echo")
+/// Load the Rust-compiled echo pack
+fn load_rust_echo_pack() -> Vec<u8> {
+    build_pack("echo")
 }
 
 #[test]
-fn rust_package_echo_roundtrip() {
-    let wasm_bytes = load_rust_echo_package();
+fn rust_pack_echo_roundtrip() {
+    let wasm_bytes = load_rust_echo_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load Rust package");
+        .expect("failed to load Rust pack");
     let mut instance = module.instantiate().expect("failed to instantiate");
 
     // Test with a simple integer
@@ -436,13 +436,13 @@ fn rust_package_echo_roundtrip() {
 }
 
 #[test]
-fn rust_package_echo_complex() {
-    let wasm_bytes = load_rust_echo_package();
+fn rust_pack_echo_complex() {
+    let wasm_bytes = load_rust_echo_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load Rust package");
+        .expect("failed to load Rust pack");
     let mut instance = module.instantiate().expect("failed to instantiate");
 
     // Test with a nested structure
@@ -473,13 +473,13 @@ fn rust_package_echo_complex() {
 }
 
 #[test]
-fn rust_package_transform_doubles_s64() {
-    let wasm_bytes = load_rust_echo_package();
+fn rust_pack_transform_doubles_s64() {
+    let wasm_bytes = load_rust_echo_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load Rust package");
+        .expect("failed to load Rust pack");
     let mut instance = module.instantiate().expect("failed to instantiate");
 
     // Test transform doubles S64
@@ -491,13 +491,13 @@ fn rust_package_transform_doubles_s64() {
 }
 
 #[test]
-fn rust_package_transform_nested() {
-    let wasm_bytes = load_rust_echo_package();
+fn rust_pack_transform_nested() {
+    let wasm_bytes = load_rust_echo_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load Rust package");
+        .expect("failed to load Rust pack");
     let mut instance = module.instantiate().expect("failed to instantiate");
 
     // Test transform on nested structure - doubles all S64 values
@@ -536,13 +536,13 @@ fn rust_package_transform_nested() {
 }
 
 #[test]
-fn rust_package_transform_preserves_strings() {
-    let wasm_bytes = load_rust_echo_package();
+fn rust_pack_transform_preserves_strings() {
+    let wasm_bytes = load_rust_echo_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load Rust package");
+        .expect("failed to load Rust pack");
     let mut instance = module.instantiate().expect("failed to instantiate");
 
     // Strings should pass through unchanged
@@ -559,19 +559,19 @@ fn rust_package_transform_preserves_strings() {
 
 use packr::runtime::HostImports;
 
-/// Load the Rust-compiled logger package (uses host imports)
-fn load_rust_logger_package() -> Vec<u8> {
-    build_package("logger")
+/// Load the Rust-compiled logger pack (uses host imports)
+fn load_rust_logger_pack() -> Vec<u8> {
+    build_pack("logger")
 }
 
 #[test]
 fn host_imports_logging() {
-    let wasm_bytes = load_rust_logger_package();
+    let wasm_bytes = load_rust_logger_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load logger package");
+        .expect("failed to load logger pack");
 
     // Instantiate with host imports
     let imports = HostImports::new();
@@ -609,12 +609,12 @@ fn host_imports_logging() {
 
 #[test]
 fn host_imports_logging_with_string() {
-    let wasm_bytes = load_rust_logger_package();
+    let wasm_bytes = load_rust_logger_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load logger package");
+        .expect("failed to load logger pack");
 
     let imports = HostImports::new();
     let mut instance = module
@@ -643,12 +643,12 @@ fn host_imports_logging_with_string() {
 
 #[test]
 fn host_imports_transform_nested() {
-    let wasm_bytes = load_rust_logger_package();
+    let wasm_bytes = load_rust_logger_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load logger package");
+        .expect("failed to load logger pack");
 
     let imports = HostImports::new();
     let mut instance = module
@@ -682,12 +682,12 @@ fn host_imports_transform_nested() {
 
 #[test]
 fn host_imports_clear_logs() {
-    let wasm_bytes = load_rust_logger_package();
+    let wasm_bytes = load_rust_logger_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load logger package");
+        .expect("failed to load logger pack");
 
     let imports = HostImports::new();
     let mut instance = module
@@ -721,9 +721,9 @@ fn host_imports_clear_logs() {
 // S-expression evaluator tests
 // ============================================================================
 
-/// Load the Rust-compiled sexpr package
-fn load_rust_sexpr_package() -> Vec<u8> {
-    build_package("sexpr")
+/// Load the Rust-compiled sexpr pack
+fn load_rust_sexpr_pack() -> Vec<u8> {
+    build_pack("sexpr")
 }
 
 /// Helper to create an SExpr value for testing
@@ -805,12 +805,12 @@ mod sexpr {
 
 #[test]
 fn sexpr_eval_simple_addition() {
-    let wasm_bytes = load_rust_sexpr_package();
+    let wasm_bytes = load_rust_sexpr_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load sexpr package");
+        .expect("failed to load sexpr pack");
     let mut instance = module.instantiate().expect("failed to instantiate");
 
     // (+ 1 2 3) => 6
@@ -830,12 +830,12 @@ fn sexpr_eval_simple_addition() {
 
 #[test]
 fn sexpr_eval_nested_arithmetic() {
-    let wasm_bytes = load_rust_sexpr_package();
+    let wasm_bytes = load_rust_sexpr_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load sexpr package");
+        .expect("failed to load sexpr pack");
     let mut instance = module.instantiate().expect("failed to instantiate");
 
     // (* (+ 2 3) (- 10 4)) => 5 * 6 = 30
@@ -854,12 +854,12 @@ fn sexpr_eval_nested_arithmetic() {
 
 #[test]
 fn sexpr_eval_comparison() {
-    let wasm_bytes = load_rust_sexpr_package();
+    let wasm_bytes = load_rust_sexpr_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load sexpr package");
+        .expect("failed to load sexpr pack");
     let mut instance = module.instantiate().expect("failed to instantiate");
 
     // (< 5 10) => true
@@ -874,12 +874,12 @@ fn sexpr_eval_comparison() {
 
 #[test]
 fn sexpr_eval_if_true() {
-    let wasm_bytes = load_rust_sexpr_package();
+    let wasm_bytes = load_rust_sexpr_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load sexpr package");
+        .expect("failed to load sexpr pack");
     let mut instance = module.instantiate().expect("failed to instantiate");
 
     // (if (> 10 5) 42 0) => 42
@@ -899,12 +899,12 @@ fn sexpr_eval_if_true() {
 
 #[test]
 fn sexpr_eval_if_false() {
-    let wasm_bytes = load_rust_sexpr_package();
+    let wasm_bytes = load_rust_sexpr_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load sexpr package");
+        .expect("failed to load sexpr pack");
     let mut instance = module.instantiate().expect("failed to instantiate");
 
     // (if (< 10 5) 42 0) => 0
@@ -924,12 +924,12 @@ fn sexpr_eval_if_false() {
 
 #[test]
 fn sexpr_eval_list_operations() {
-    let wasm_bytes = load_rust_sexpr_package();
+    let wasm_bytes = load_rust_sexpr_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load sexpr package");
+        .expect("failed to load sexpr pack");
     let mut instance = module.instantiate().expect("failed to instantiate");
 
     // (car (list 1 2 3)) => 1
@@ -952,12 +952,12 @@ fn sexpr_eval_list_operations() {
 
 #[test]
 fn sexpr_eval_length() {
-    let wasm_bytes = load_rust_sexpr_package();
+    let wasm_bytes = load_rust_sexpr_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load sexpr package");
+        .expect("failed to load sexpr pack");
     let mut instance = module.instantiate().expect("failed to instantiate");
 
     // (length (list 1 2 3 4 5)) => 5
@@ -982,12 +982,12 @@ fn sexpr_eval_length() {
 
 #[test]
 fn sexpr_eval_complex_expression() {
-    let wasm_bytes = load_rust_sexpr_package();
+    let wasm_bytes = load_rust_sexpr_pack();
 
     let runtime = Runtime::new();
     let module = runtime
         .load_module(&wasm_bytes)
-        .expect("failed to load sexpr package");
+        .expect("failed to load sexpr pack");
     let mut instance = module.instantiate().expect("failed to instantiate");
 
     // (if (and (> 10 5) (< 3 7))
