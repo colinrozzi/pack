@@ -235,8 +235,7 @@ interface aliases {
 its own by implementing `InterfaceTransform` and registering it in a
 `TransformRegistry` (`src/transform.rs`). They can't be written in Pact, and in
 Pact syntax a transform's argument is an interface name, not another transform.
-The `pact` CLI doesn't apply transforms yet, and `pact check-dir` reports `rpc` as
-an unknown interface.
+`pact check` and `pact check-dir` apply the built-in one to find the types it adds.
 
 ## Compatibility
 
@@ -264,9 +263,28 @@ types:
 | `pact!`, `world!` | guests | type definitions, interfaces, `world`s, `use "file.pact".{...}`, and the `@forward-compatible` / `@default` record annotations; not interface parameters or transforms |
 
 An unknown type name, or a wrong number of type arguments, is a compile error in
-`pack_types!`. `parse_pact` only checks syntax. An unknown name shows up later:
-as a hash that matches nothing, or an error when a value is checked against its
-type.
+`pack_types!`. `parse_pact` only checks syntax; `check_names` finds unknown names in what
+it parsed, and `pact check` and `pact check-dir` report them with their line and column.
+Without that check, an unknown name shows up later: as a hash that matches nothing, or
+an error when a value is checked against its type.
+
+## Where Pact and Rust are compared
+
+A guest's functions are compared with its pact while it compiles. The build fails if:
+
+- a function that `pack_types!` or `world!` exports has no `#[export]` of that name, or
+- the parameters or result of an `#[export]`, `#[import]` or `#[import_from]` function
+  can't be what the pact says.
+
+Types are compared by what they look like on the wire: record fields by name, in any
+order, and variant cases by position and name. `not-found`, `not_found` and `NotFound`
+are one name.
+
+What can't be known is accepted: `value`, an interface's `type s`, a `_` in a `result`,
+`Value` in Rust, and Rust types that convert to and from `Value` with code written by
+hand rather than `#[derive(GraphValue)]`. So is a function that the pact doesn't mention.
+An actor's state (`#[export(state = "...")]`) isn't compared, and the pact may leave it
+out of the result.
 
 ## Not in the type system
 

@@ -10,7 +10,7 @@
 
 use super::{Arena, Case, Field, Function, Param, ParseError, Type, TypeDef};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 // ============================================================================
 // Pact AST Types
@@ -37,6 +37,10 @@ pub struct PactInterface {
     pub children: Vec<PactInterface>,
     /// Interface aliases (transformed interfaces)
     pub aliases: Vec<InterfaceAlias>,
+    /// Every place this interface, without its children, names a type that isn't built in
+    pub type_names: Vec<TypeName>,
+    /// The file this was parsed from, for the outermost interface in it
+    pub source: Option<PathBuf>,
 }
 
 impl PactInterface {
@@ -51,6 +55,8 @@ impl PactInterface {
             exports: Vec::new(),
             children: Vec::new(),
             aliases: Vec::new(),
+            type_names: Vec::new(),
+            source: None,
         }
     }
 
@@ -153,6 +159,32 @@ impl PactInterface {
     }
 }
 
+/// A place in a source file. Lines and columns count from 1, columns in characters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Position {
+    pub line: usize,
+    pub column: usize,
+}
+
+impl std::fmt::Display for Position {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.line, self.column)
+    }
+}
+
+/// A type named in an interface. Nothing has looked for its definition:
+/// [`check_names`](super::check_names) does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeName {
+    pub name: String,
+    /// How many type arguments it is given
+    pub args: usize,
+    /// The parameters of the type definition this is in: `a` and `b` in
+    /// `record pair<a, b> { ... }`
+    pub type_params: Vec<String>,
+    pub position: Position,
+}
+
 /// A metadata annotation (@name: Type = value).
 #[derive(Debug, Clone)]
 pub struct Metadata {
@@ -194,6 +226,8 @@ pub struct PactUse {
     pub transform_args: Vec<String>,
     /// Items to bring into scope (empty means all)
     pub items: Vec<String>,
+    /// Where the interface or transform is named
+    pub position: Position,
 }
 
 /// An import declaration.
@@ -225,6 +259,8 @@ pub struct InterfaceAlias {
     pub transform: String,
     /// Arguments to the transform (e.g., ["calculator"])
     pub args: Vec<String>,
+    /// Where the transform is named
+    pub position: Position,
 }
 
 // ============================================================================
@@ -241,11 +277,53 @@ enum Token {
     Eof,
 }
 
-fn tokenize(src: &str) -> Result<Vec<Token>, ParseError> {
+/// The characters of a source file, and where the next one is.
+#[derive(Clone)]
+struct Chars<'a> {
+    rest: std::iter::Peekable<std::str::Chars<'a>>,
+    position: Position,
+}
+
+impl<'a> Chars<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            rest: src.chars().peekable(),
+            position: Position { line: 1, column: 1 },
+        }
+    }
+
+    fn peek(&mut self) -> Option<&char> {
+        self.rest.peek()
+    }
+}
+
+impl Iterator for Chars<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        let ch = self.rest.next()?;
+        if ch == '\n' {
+            self.position.line += 1;
+            self.position.column = 1;
+        } else {
+            self.position.column += 1;
+        }
+        Some(ch)
+    }
+}
+
+/// The tokens, and where each starts.
+fn tokenize(src: &str) -> Result<(Vec<Token>, Vec<Position>), ParseError> {
     let mut tokens = Vec::new();
-    let mut chars = src.chars().peekable();
+    let mut starts = Vec::new();
+    let mut chars = Chars::new(src);
+    let mut start = chars.position;
 
     while let Some(&ch) = chars.peek() {
+        // The token the last iteration read, if it did
+        starts.resize(tokens.len(), start);
+        start = chars.position;
+
         // Skip whitespace
         if ch.is_whitespace() {
             chars.next();
@@ -353,8 +431,10 @@ fn tokenize(src: &str) -> Result<Vec<Token>, ParseError> {
         return Err(ParseError::UnexpectedToken(ch.to_string()));
     }
 
+    starts.resize(tokens.len(), start);
     tokens.push(Token::Eof);
-    Ok(tokens)
+    starts.push(chars.position);
+    Ok((tokens, starts))
 }
 
 fn is_ident_start(ch: char) -> bool {
@@ -378,12 +458,29 @@ fn is_symbol(ch: char) -> bool {
 
 struct Parser {
     tokens: Vec<Token>,
+    /// Where each token starts
+    starts: Vec<Position>,
     pos: usize,
+    /// The parameters of the type definition being parsed
+    type_params: Vec<String>,
+    /// The types named so far in the interface being parsed
+    type_names: Vec<TypeName>,
 }
 
 impl Parser {
-    fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, pos: 0 }
+    fn new((tokens, starts): (Vec<Token>, Vec<Position>)) -> Self {
+        Self {
+            tokens,
+            starts,
+            pos: 0,
+            type_params: Vec::new(),
+            type_names: Vec::new(),
+        }
+    }
+
+    /// Where the next token starts
+    fn position(&self) -> Position {
+        self.starts[self.pos.min(self.starts.len() - 1)]
     }
 
     fn is_eof(&self) -> bool {
@@ -515,6 +612,7 @@ pub fn parse_pact_file(path: impl AsRef<Path>) -> Result<PactInterface, PactFile
         }
     }
 
+    interface.source = Some(path.to_path_buf());
     Ok(interface)
 }
 
@@ -540,11 +638,15 @@ pub fn parse_pact_dir(path: impl AsRef<Path>) -> Result<PactInterface, PactFileE
 
 fn parse_pact_dir_recursive(dir: &Path, parent: &mut PactInterface) -> Result<(), PactFileError> {
     let entries = std::fs::read_dir(dir).map_err(|e| PactFileError::Io(dir.to_path_buf(), e))?;
-
+    let mut paths = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| PactFileError::Io(dir.to_path_buf(), e))?;
-        let path = entry.path();
+        paths.push(entry.path());
+    }
+    // The order a directory lists them in is arbitrary
+    paths.sort();
 
+    for path in paths {
         if path.is_dir() {
             // Recurse into subdirectory
             let subdir_name = path
@@ -576,11 +678,11 @@ fn parse_pact_dir_recursive(dir: &Path, parent: &mut PactInterface) -> Result<()
 #[derive(Debug)]
 pub enum PactFileError {
     /// IO error reading file or directory
-    Io(std::path::PathBuf, std::io::Error),
+    Io(PathBuf, std::io::Error),
     /// Parse error in a specific file
-    Parse(std::path::PathBuf, ParseError),
+    Parse(PathBuf, ParseError),
     /// Path is not a directory
-    NotADirectory(std::path::PathBuf),
+    NotADirectory(PathBuf),
 }
 
 impl std::fmt::Display for PactFileError {
@@ -886,6 +988,8 @@ impl TypeRegistry {
 
 /// Result of resolving a use declaration.
 #[derive(Debug, Clone)]
+// One is made per `use` and taken apart at once, so its size costs nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum ResolvedUse {
     /// A list of types to bring into scope
     Types(Vec<(String, TypeDef)>),
@@ -928,6 +1032,7 @@ fn parse_interface(parser: &mut Parser) -> Result<PactInterface, ParseError> {
 ///
 /// Called after `interface name =` has been parsed.
 fn parse_interface_alias(parser: &mut Parser, name: String) -> Result<InterfaceAlias, ParseError> {
+    let position = parser.position();
     let transform = parser.expect_ident()?;
     parser.expect_symbol('(')?;
 
@@ -947,6 +1052,7 @@ fn parse_interface_alias(parser: &mut Parser, name: String) -> Result<InterfaceA
         name,
         transform,
         args,
+        position,
     })
 }
 
@@ -954,6 +1060,9 @@ fn parse_interface_body(
     parser: &mut Parser,
     interface: &mut PactInterface,
 ) -> Result<(), ParseError> {
+    // Those of the interface around this one, if any
+    let outer = std::mem::take(&mut parser.type_names);
+
     while !parser.is_eof() {
         // Skip semicolons
         if parser.accept_symbol(';') {
@@ -1022,6 +1131,7 @@ fn parse_interface_body(
         }
     }
 
+    interface.type_names = std::mem::replace(&mut parser.type_names, outer);
     Ok(())
 }
 
@@ -1091,8 +1201,10 @@ fn parse_type_item(parser: &mut Parser) -> Result<TypeItem, ParseError> {
     // Check for generic type alias: `type foo<A, B> = ...`
     if matches!(parser.peek(), Token::Symbol('<')) {
         let type_params = parse_type_param_list(parser)?;
+        parser.type_params = type_params.clone();
         parser.expect_symbol('=')?;
         let ty = parse_type(parser)?;
+        parser.type_params.clear();
         return Ok(TypeItem::TypeDef(TypeDef::alias_generic(
             name,
             type_params,
@@ -1142,6 +1254,7 @@ fn parse_type_param_list(parser: &mut Parser) -> Result<Vec<String>, ParseError>
 fn parse_record(parser: &mut Parser) -> Result<TypeDef, ParseError> {
     let name = parser.expect_ident()?;
     let type_params = parse_type_param_list(parser)?;
+    parser.type_params = type_params.clone();
     parser.expect_symbol('{')?;
     let mut fields = Vec::new();
 
@@ -1154,12 +1267,14 @@ fn parse_record(parser: &mut Parser) -> Result<TypeDef, ParseError> {
         parser.accept_symbol(';');
     }
 
+    parser.type_params.clear();
     Ok(TypeDef::record_generic(name, type_params, fields))
 }
 
 fn parse_variant(parser: &mut Parser) -> Result<TypeDef, ParseError> {
     let name = parser.expect_ident()?;
     let type_params = parse_type_param_list(parser)?;
+    parser.type_params = type_params.clone();
     parser.expect_symbol('{')?;
     let mut cases = Vec::new();
 
@@ -1177,6 +1292,7 @@ fn parse_variant(parser: &mut Parser) -> Result<TypeDef, ParseError> {
         parser.accept_symbol(';');
     }
 
+    parser.type_params.clear();
     Ok(TypeDef::variant_generic(name, type_params, cases))
 }
 
@@ -1216,6 +1332,7 @@ fn parse_use(parser: &mut Parser) -> Result<PactUse, ParseError> {
     // - use <interface>.{item1, item2, ...}
     // - use <transform>(<arg1>, <arg2>, ...)
     // - use <transform>(<arg1>, ...).{item1, item2, ...}
+    let position = parser.position();
     let name = parser.expect_ident()?;
 
     let mut transform_args = Vec::new();
@@ -1254,6 +1371,7 @@ fn parse_use(parser: &mut Parser) -> Result<PactUse, ParseError> {
         interface: name,
         transform_args,
         items,
+        position,
     })
 }
 
@@ -1358,6 +1476,7 @@ fn parse_results(parser: &mut Parser) -> Result<Vec<Type>, ParseError> {
 }
 
 fn parse_type(parser: &mut Parser) -> Result<Type, ParseError> {
+    let position = parser.position();
     let ident = parser.expect_ident()?;
     match ident.as_str() {
         "bool" => Ok(Type::Bool),
@@ -1387,12 +1506,19 @@ fn parse_type(parser: &mut Parser) -> Result<Type, ParseError> {
             // angle brackets is an ordinary named reference (which the
             // resolver treats as a type-parameter reference when the name is
             // an in-scope generic parameter).
-            if matches!(parser.peek(), Token::Symbol('<')) {
+            let (args, ty) = if matches!(parser.peek(), Token::Symbol('<')) {
                 let args = parse_angle_type_args(parser)?;
-                Ok(Type::app(ident, args))
+                (args.len(), Type::app(ident.clone(), args))
             } else {
-                Ok(Type::named(ident))
-            }
+                (0, Type::named(ident.clone()))
+            };
+            parser.type_names.push(TypeName {
+                name: ident,
+                args,
+                type_params: parser.type_params.clone(),
+                position,
+            });
+            Ok(ty)
         }
     }
 }

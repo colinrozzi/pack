@@ -12,6 +12,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{parse_macro_input, FnArg, Ident, ItemFn, LitStr, Pat, ReturnType, Token};
 
+mod check;
 mod codegen;
 mod metadata;
 mod pact_parser;
@@ -138,6 +139,12 @@ impl Parse for ExportArgs {
 /// 6. Encodes using Graph ABI
 /// 7. Writes to `(out_ptr, out_cap)`
 /// 8. Returns the output length, or -1 on error
+///
+/// # Checks
+///
+/// It is a compile error if the function can't be what `pack_types!`, `world!` or the
+/// `pact/` directory says it is. See "Where Pact and Rust are compared" in
+/// `docs/TYPE-SYSTEM.md`.
 #[proc_macro_attribute]
 pub fn export(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as ExportArgs);
@@ -148,22 +155,22 @@ pub fn export(attr: TokenStream, item: TokenStream) -> TokenStream {
     // Try to derive export name from Pact:
     // 1. If pact attribute is explicitly provided, use it
     // 2. Otherwise, try to find the function in the world automatically
-    let derived_export_name = if let Some(ref pact_path) = args.pact {
+    let from_pact = match &args.pact {
         // Explicit pact path provided
-        match validate_export_against_pact(pact_path) {
-            Ok(result) => result.derived_name,
+        Some(pact_path) => match validate_export_against_pact(pact_path) {
+            Ok(found) => Some(found),
             Err(e) => {
                 return syn::Error::new(proc_macro2::Span::call_site(), e)
                     .to_compile_error()
                     .into();
             }
-        }
-    } else {
+        },
         // Try auto-discovery: look up function by name in world exports
-        try_auto_discover_export(&fn_name_str)
+        None => try_auto_discover_export(&fn_name_str),
     };
 
     // Determine the export name: explicit name > derived from pact > function name
+    let derived_export_name = from_pact.as_ref().map(|found| found.name.clone());
     let export_name = args.name.clone().or(derived_export_name);
 
     let fn_name = &input_fn.sig.ident;
@@ -470,6 +477,25 @@ pub fn export(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
+    // What `pack_types!` compares with the pact.
+    let typed_params: Vec<_> = param_names
+        .iter()
+        .cloned()
+        .zip(param_types.clone())
+        .collect();
+    let signature = check::rust_signature(
+        fn_name,
+        &typed_params,
+        Some(return_type),
+        args.state.is_some(),
+    );
+    let symbol = export_name.clone().unwrap_or_else(|| fn_name_str.clone());
+    let declaration = check::declare_export(&symbol, &signature);
+    // The pact/ directory says what this is, unless `name` makes it something else.
+    let check = from_pact
+        .filter(|found| args.pact.is_some() || found.name == symbol)
+        .map(|found| check::check(&found.name, &signature, &found.signature));
+
     // Generate the wrapper with the determined export name
     let expanded = match export_name {
         Some(custom_name) => {
@@ -533,25 +559,38 @@ pub fn export(attr: TokenStream, item: TokenStream) -> TokenStream {
     quote! {
         #trackers
         #expanded
+        #declaration
+        #check
     }
     .into()
 }
 
-/// Result of validating an export against Pact
-#[allow(dead_code)]
-struct PactValidationResult {
-    /// The derived export name (from the Pact path)
-    pub derived_name: Option<String>,
-    /// The Pact function signature (params and results)
-    pub function: Option<pact_parser::Function>,
+/// An exported function found in the `pact/` directory.
+struct PactExport {
+    /// The name to export it under, from the Pact path
+    name: String,
+    /// Its signature, to compare with the Rust function's (`check::check`)
+    signature: proc_macro2::TokenStream,
 }
 
-/// Validate that a function exists in the Pact and optionally derive the export name.
+impl PactExport {
+    fn new(
+        registry: &pact_parser::PactRegistry,
+        interface: &str,
+        name: String,
+        func: &pact_parser::Function,
+    ) -> Self {
+        let signature = check::pact_signature(func, &registry.types_in(interface), &[]);
+        PactExport { name, signature }
+    }
+}
+
+/// Validate that a function exists in the Pact and derive the export name.
 ///
 /// The `pact_path` can be:
 /// - A simple function name: "init" (searches all exports)
 /// - A full path: "theater:simple/actor.init" (looks up specific interface)
-fn validate_export_against_pact(pact_path: &str) -> Result<PactValidationResult, String> {
+fn validate_export_against_pact(pact_path: &str) -> Result<PactExport, String> {
     // Read and parse Pact files
     let pact_content = read_pact_files()?;
     let registry = pact_parser::parse_pact(&pact_content)
@@ -561,10 +600,9 @@ fn validate_export_against_pact(pact_path: &str) -> Result<PactValidationResult,
     if let Some(func_path) = pact_parser::FunctionPath::parse(pact_path) {
         // Full path specified - look up the specific function
         if let Some(func) = registry.find_function(&func_path) {
-            return Ok(PactValidationResult {
-                derived_name: Some(func_path.export_name()),
-                function: Some(func.clone()),
-            });
+            let interface = func_path.interface.to_string();
+            let name = func_path.export_name();
+            return Ok(PactExport::new(&registry, &interface, name, func));
         }
 
         // Not found - provide helpful error
@@ -579,62 +617,15 @@ fn validate_export_against_pact(pact_path: &str) -> Result<PactValidationResult,
     let func_name = pact_path;
 
     // First, check world exports
-    for world in &registry.worlds {
-        for export in &world.exports {
-            match export {
-                pact_parser::WorldItem::Function(f) if f.name == func_name => {
-                    // Found as a bare export
-                    return Ok(PactValidationResult {
-                        derived_name: Some(func_name.to_string()),
-                        function: Some(f.clone()),
-                    });
-                }
-                pact_parser::WorldItem::InlineInterface {
-                    name: iface_name,
-                    functions,
-                } => {
-                    if let Some(f) = functions.iter().find(|f| f.name == func_name) {
-                        // Found in inline interface
-                        return Ok(PactValidationResult {
-                            derived_name: Some(format!("{}.{}", iface_name, func_name)),
-                            function: Some(f.clone()),
-                        });
-                    }
-                }
-                pact_parser::WorldItem::InterfacePath {
-                    namespace,
-                    package,
-                    interface,
-                } => {
-                    // Check if this interface path is in our registry
-                    let iface_path = match (namespace, package) {
-                        (Some(ns), Some(pkg)) => format!("{}:{}/{}", ns, pkg, interface),
-                        (None, Some(pkg)) => format!("{}/{}", pkg, interface),
-                        _ => interface.clone(),
-                    };
-
-                    if let Some(iface) = registry.interfaces.get(&iface_path) {
-                        if let Some(f) = iface.functions.iter().find(|f| f.name == func_name) {
-                            // Found in referenced interface
-                            return Ok(PactValidationResult {
-                                derived_name: Some(format!("{}.{}", iface_path, func_name)),
-                                function: Some(f.clone()),
-                            });
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+    if let Some(found) = find_world_export(&registry, func_name) {
+        return Ok(found);
     }
 
     // Check top-level interfaces
     for (path, iface) in &registry.interfaces {
         if let Some(f) = iface.functions.iter().find(|f| f.name == func_name) {
-            return Ok(PactValidationResult {
-                derived_name: Some(format!("{}.{}", path, func_name)),
-                function: Some(f.clone()),
-            });
+            let name = format!("{}.{}", path, func_name);
+            return Ok(PactExport::new(&registry, path, name, f));
         }
     }
 
@@ -646,6 +637,19 @@ fn validate_export_against_pact(pact_path: &str) -> Result<PactValidationResult,
     ))
 }
 
+/// Find a function by its simple name in what the worlds export.
+fn find_world_export(registry: &pact_parser::PactRegistry, func_name: &str) -> Option<PactExport> {
+    registry
+        .worlds
+        .iter()
+        .flat_map(|world| registry.world_exports(world))
+        .find(|(_, f)| f.name == func_name)
+        .map(|(interface, f)| {
+            let name = check::full_name(&interface, func_name);
+            PactExport::new(registry, &interface, name, f)
+        })
+}
+
 /// Try to auto-discover the export name for a function by looking it up in the world.
 ///
 /// This is a "best effort" lookup - it returns None if:
@@ -654,76 +658,25 @@ fn validate_export_against_pact(pact_path: &str) -> Result<PactValidationResult,
 /// - The function is not found in exports
 ///
 /// This allows the macro to work both with and without a Pact world definition.
-fn try_auto_discover_export(fn_name: &str) -> Option<String> {
-    // Try to read Pact files, but don't error if not found
-    let pact_content = match read_pact_files() {
-        Ok(c) => c,
-        Err(_) => return None,
-    };
-
-    // Try to parse the Pact, but don't error on failure
-    let registry = match pact_parser::parse_pact(&pact_content) {
-        Ok(r) => r,
-        Err(_) => return None,
-    };
-
-    // Search for the function in world exports
-    for world in &registry.worlds {
-        for export in &world.exports {
-            match export {
-                pact_parser::WorldItem::Function(f) if f.name == fn_name => {
-                    // Found as a bare export - use just the function name
-                    return Some(fn_name.to_string());
-                }
-                pact_parser::WorldItem::InlineInterface {
-                    name: iface_name,
-                    functions,
-                } => {
-                    if functions.iter().any(|f| f.name == fn_name) {
-                        // Found in inline interface - use interface.function format
-                        return Some(format!("{}.{}", iface_name, fn_name));
-                    }
-                }
-                pact_parser::WorldItem::InterfacePath {
-                    namespace,
-                    package,
-                    interface,
-                } => {
-                    // Check if this interface has the function
-                    let iface_path = match (namespace, package) {
-                        (Some(ns), Some(pkg)) => format!("{}:{}/{}", ns, pkg, interface),
-                        (None, Some(pkg)) => format!("{}/{}", pkg, interface),
-                        _ => interface.clone(),
-                    };
-
-                    if let Some(iface) = registry.interfaces.get(&iface_path) {
-                        if iface.functions.iter().any(|f| f.name == fn_name) {
-                            // Found in referenced interface
-                            return Some(format!("{}.{}", iface_path, fn_name));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // Not found - return None (no error, just use default behavior)
-    None
+fn try_auto_discover_export(fn_name: &str) -> Option<PactExport> {
+    let registry = pact_parser::parse_pact(&read_pact_files().ok()?).ok()?;
+    find_world_export(&registry, fn_name)
 }
 
-/// Result of validating an import against Pact
-struct PactImportValidationResult {
-    /// The derived module name (interface path)
-    pub module: Option<String>,
-    /// The derived import name (function name)
-    pub import_name: Option<String>,
+/// A function found in the `pact/` directory to import.
+struct PactImport {
+    /// The module name (interface path)
+    module: String,
+    /// The import name (function name)
+    name: String,
+    /// Its signature, to compare with the Rust function's (`check::check`)
+    signature: proc_macro2::TokenStream,
 }
 
 /// Validate that a function exists in the Pact imports and derive module/name.
 ///
 /// The `pact_path` should be a full path like "theater:simple/runtime.log"
-fn validate_import_against_pact(pact_path: &str) -> Result<PactImportValidationResult, String> {
+fn validate_import_against_pact(pact_path: &str) -> Result<PactImport, String> {
     // Read and parse Pact files
     let pact_content = read_pact_files()?;
     let registry = pact_parser::parse_pact(&pact_content)
@@ -737,19 +690,18 @@ fn validate_import_against_pact(pact_path: &str) -> Result<PactImportValidationR
         )
     })?;
 
-    // Look up the function in the registry
-    if registry.find_import_function(&func_path).is_some() {
-        return Ok(PactImportValidationResult {
-            module: Some(func_path.interface.to_string()),
-            import_name: Some(func_path.function),
-        });
-    }
-
-    // Also check if the function exists in any interface (even if not explicitly imported)
-    if registry.find_function(&func_path).is_some() {
-        return Ok(PactImportValidationResult {
-            module: Some(func_path.interface.to_string()),
-            import_name: Some(func_path.function),
+    // Look up the function in the registry; it may also be in an interface that
+    // isn't explicitly imported
+    if let Some(func) = registry
+        .find_import_function(&func_path)
+        .or_else(|| registry.find_function(&func_path))
+    {
+        let module = func_path.interface.to_string();
+        let signature = check::pact_signature(func, &registry.types_in(&module), &[]);
+        return Ok(PactImport {
+            module,
+            name: func_path.function,
+            signature,
         });
     }
 
@@ -890,32 +842,31 @@ pub fn import(attr: TokenStream, item: TokenStream) -> TokenStream {
 
     // If pact attribute is provided, validate and derive module/name
     let mut trackers = quote! {};
-    let (derived_module, derived_name) = if let Some(ref pact_path) = args.pact {
+    let mut from_pact = None;
+    if let Some(ref pact_path) = args.pact {
         trackers = pact_dir_trackers();
         match validate_import_against_pact(pact_path) {
-            Ok(result) => (result.module, result.import_name),
+            Ok(found) => from_pact = Some(found),
             Err(e) => {
                 return syn::Error::new(proc_macro2::Span::call_site(), e)
                     .to_compile_error()
                     .into();
             }
         }
-    } else {
-        (None, None)
-    };
+    }
 
     // Determine module: explicit > derived from pact
     let module = args
         .module
         .clone()
-        .or(derived_module)
+        .or(from_pact.as_ref().map(|found| found.module.clone()))
         .expect("module should be set by either `module` or `pact` attribute");
 
     // Determine import name: explicit > derived from pact > function name
     let import_name = args
         .name
         .clone()
-        .or(derived_name)
+        .or(from_pact.as_ref().map(|found| found.name.clone()))
         .unwrap_or_else(|| sig.fn_name.to_string());
 
     let fn_name = &sig.fn_name;
@@ -1017,6 +968,23 @@ pub fn import(attr: TokenStream, item: TokenStream) -> TokenStream {
             quote! { #name: #ty }
         });
 
+    // Compare it with the pact, if that has this import.
+    let typed_params: Vec<_> = param_names
+        .iter()
+        .cloned()
+        .zip(param_types.clone())
+        .collect();
+    let result = match output {
+        ReturnType::Default => None,
+        ReturnType::Type(_, ty) => Some(&**ty),
+    };
+    let signature = check::rust_signature(fn_name, &typed_params, result, false);
+    let check = check::check_import(&module, &import_name, &signature);
+    let dir_check = from_pact.map(|found| {
+        let name = check::full_name(&found.module, &found.name);
+        check::check(&name, &signature, &found.signature)
+    });
+
     let expanded = quote! {
         #trackers
 
@@ -1029,6 +997,9 @@ pub fn import(attr: TokenStream, item: TokenStream) -> TokenStream {
         #fn_vis fn #fn_name(#(#fn_params),*) #return_clause {
             #body
         }
+
+        #check
+        #dir_check
     };
 
     expanded.into()
@@ -1443,12 +1414,33 @@ pub fn world(input: TokenStream) -> TokenStream {
     // Generate export metadata
     let export_metadata = codegen::generate_export_metadata(&registry, world);
 
+    // Everything the world exports has to be implemented
+    let exports: Vec<_> = registry
+        .world_exports(world)
+        .into_iter()
+        .map(|(interface, f)| {
+            let signature = check::pact_signature(f, &registry.types_in(&interface), &[]);
+            (interface, f.name.clone(), signature)
+        })
+        .collect();
+    let checks =
+        check::check_exports(
+            exports
+                .iter()
+                .map(|(interface, name, signature)| check::Declared {
+                    interface,
+                    name,
+                    signature,
+                }),
+        );
+
     quote::quote! {
         #trackers
         #(#registry_types)*
         #types
         #imports
         #export_metadata
+        #checks
     }
     .into()
 }
@@ -1703,6 +1695,19 @@ pub fn import_from(attr: TokenStream, item: TokenStream) -> TokenStream {
             quote! { #name: #ty }
         });
 
+    // Compare it with the pact, if that has this import.
+    let typed_params: Vec<_> = param_names
+        .iter()
+        .cloned()
+        .zip(param_types.clone())
+        .collect();
+    let result = match output {
+        ReturnType::Default => None,
+        ReturnType::Type(_, ty) => Some(&**ty),
+    };
+    let signature = check::rust_signature(fn_name, &typed_params, result, false);
+    let check = check::check_import(pack, &import_name, &signature);
+
     let expanded = quote! {
         #[link(wasm_import_module = #pack)]
         extern "C" {
@@ -1713,6 +1718,8 @@ pub fn import_from(attr: TokenStream, item: TokenStream) -> TokenStream {
         #fn_vis fn #fn_name(#(#fn_params),*) #return_clause {
             #body
         }
+
+        #check
     };
 
     expanded.into()
@@ -1766,6 +1773,12 @@ pub fn import_from(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// `pack_types!` text, before the function that uses it: Rust types aren't
 /// visible here. An undeclared name, or a generic with the wrong number of
 /// arguments, is a compile error. Use `value` for a dynamically typed value.
+///
+/// # Checks
+///
+/// Every export needs an `#[export]` function of that name, with the pact's signature. An
+/// `#[import]` of something declared here has to match it too. A mismatch is a compile
+/// error.
 #[proc_macro]
 pub fn pack_types(input: TokenStream) -> TokenStream {
     let input_str = input.to_string();
@@ -1788,8 +1801,13 @@ pub fn pack_types(input: TokenStream) -> TokenStream {
         input_str
     };
 
-    match parse_and_encode_metadata(&content) {
-        Ok(bytes) => {
+    match parse_pack_types(&content) {
+        Ok(declared) => {
+            let checks = [
+                check::check_exports(declared.exports.iter().map(check::Declared::from)),
+                check::declare_imports(declared.imports.iter().map(check::Declared::from)),
+            ];
+            let bytes = declared.encode();
             let byte_literals: Vec<proc_macro2::TokenStream> = bytes
                 .iter()
                 .map(|b| {
@@ -1813,6 +1831,8 @@ pub fn pack_types(input: TokenStream) -> TokenStream {
                     }
                     0
                 }
+
+                #(#checks)*
             };
 
             expanded.into()
@@ -1859,7 +1879,20 @@ fn parse_file_reference(input: &str) -> Result<(String, std::path::PathBuf), Str
     Ok((content, full_path))
 }
 
-fn parse_and_encode_metadata(input: &str) -> Result<Vec<u8>, String> {
+/// What `pack_types!` declares.
+struct PackTypes {
+    imports: Vec<metadata::FuncSig>,
+    exports: Vec<metadata::FuncSig>,
+    type_params: Vec<metadata::TypeParam>,
+}
+
+impl PackTypes {
+    fn encode(&self) -> Vec<u8> {
+        metadata::encode_metadata(&self.imports, &self.exports, &self.type_params)
+    }
+}
+
+fn parse_pack_types(input: &str) -> Result<PackTypes, String> {
     let tokens = pact_parser::tokenize(input).map_err(|e| format!("tokenize error: {}", e))?;
     let mut parser = pact_parser::make_parser(tokens);
 
@@ -1921,7 +1954,11 @@ fn parse_and_encode_metadata(input: &str) -> Result<Vec<u8>, String> {
         metadata::check_typedef(td, &types, &param_names)?;
     }
 
-    Ok(metadata::encode_metadata(&imports, &exports, &type_params))
+    Ok(PackTypes {
+        imports,
+        exports,
+        type_params,
+    })
 }
 
 /// Parse an interface path like "theater:simple/runtime" or just "math".
@@ -2066,7 +2103,9 @@ fn parse_func_sigs_into(
             .map(type_desc)
             .collect::<Result<Vec<_>, String>>()?;
 
+        let signature = check::pact_signature(&func, &local_types, params);
         sigs.push(metadata::FuncSig {
+            signature,
             interface: iface,
             name: func.name,
             params: sig_params,
@@ -2097,6 +2136,8 @@ pub fn async_export(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let func = parse_macro_input!(item as ItemFn);
     let name = func.sig.ident.clone();
     let inner_ident = Ident::new(&format!("__packr_inner_{name}"), name.span());
+    let declaration =
+        check::declare_export(&name.to_string(), &check::rust_fn_signature(&func.sig));
 
     // Keep the user's function verbatim (async, its own params/return/body),
     // just renamed; the extern calls it positionally with the decoded input.
@@ -2106,6 +2147,7 @@ pub fn async_export(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let expanded = quote! {
         #inner_fn
+        #declaration
 
         #[no_mangle]
         pub extern "C" fn #name(
@@ -2218,6 +2260,10 @@ pub fn async_import(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_and_encode_metadata(input: &str) -> Result<Vec<u8>, String> {
+        parse_pack_types(input).map(|declared| declared.encode())
+    }
     use packr_abi::{
         hash_function, hash_interface, hash_record, hash_result, Binding, HASH_STRING,
     };

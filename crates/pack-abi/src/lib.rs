@@ -29,6 +29,8 @@ extern crate alloc;
 mod hash;
 mod parse;
 mod pattern;
+#[doc(hidden)]
+pub mod signature;
 mod value;
 
 // The pact interface AST (Arena / TypeDef / Type / Function / TypePath …).

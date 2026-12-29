@@ -126,6 +126,43 @@ impl PactRegistry {
         None
     }
 
+    /// The types a function of `interface` can name, innermost first.
+    pub fn types_in(&self, interface: &str) -> Vec<TypeDef> {
+        let own = self.interfaces.get(interface).map(|i| &i.types);
+        let worlds = self.worlds.iter().map(|w| &w.types);
+        let all = own.into_iter().chain([&self.types]).chain(worlds);
+        all.flatten().cloned().collect()
+    }
+
+    /// Every function `world` exports, each with the interface it is in: empty for a
+    /// bare one. An interface that isn't in the registry is left out.
+    pub fn world_exports<'a>(&'a self, world: &'a World) -> Vec<(String, &'a Function)> {
+        let mut found = Vec::new();
+        for export in &world.exports {
+            match export {
+                WorldItem::Function(f) => found.push((String::new(), f)),
+                WorldItem::InlineInterface { name, functions } => {
+                    found.extend(functions.iter().map(|f| (name.clone(), f)));
+                }
+                WorldItem::InterfacePath {
+                    namespace,
+                    package,
+                    interface,
+                } => {
+                    let path = match (namespace, package) {
+                        (Some(ns), Some(pkg)) => format!("{}:{}/{}", ns, pkg, interface),
+                        (None, Some(pkg)) => format!("{}/{}", pkg, interface),
+                        _ => interface.clone(),
+                    };
+                    if let Some(iface) = self.interfaces.get(&path) {
+                        found.extend(iface.functions.iter().map(|f| (path.clone(), f)));
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// Check if a function exists (by simple name) in any export
     #[allow(dead_code)]
     pub fn has_export_function(&self, func_name: &str) -> bool {

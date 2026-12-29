@@ -34,8 +34,25 @@
     and Pact's `@package`, which are the `package` in `namespace:package/interface`,
     and the names inside the metadata a pack carries.
 
+- **A pack whose functions don't match its pact doesn't build.** `pack_types!` and
+  `world!` report an export that no `#[export]` function implements, and an `#[export]`,
+  `#[import]` or `#[import_from]` function whose parameters or result can't be what the
+  pact says. Both used to build, and publish an interface the code didn't have. **This can
+  break a build that hid a mistake**; the error shows both signatures. Types that nothing
+  is known about, such as `Value` or one with hand-written conversions, are accepted: see
+  [Where Pact and Rust are compared](docs/TYPE-SYSTEM.md#where-pact-and-rust-are-compared).
+  Guests now need Rust 1.83 or later.
+- `PactInterface`, `PactUse` and `InterfaceAlias` have new public fields, for where names
+  are in the source. Code that builds them with a struct literal has to change.
+
 ### Fixed
 
+- **`pact check` and `pact check-dir` report names that aren't defined**, as
+  `FILE:LINE:COLUMN: unknown type`, and exit with an error. `pact check` used to say
+  "parsed successfully". They also report a wrong number of type arguments and a `use` or
+  alias of something that doesn't exist. `use` finds `NAME.pact` in the same directory,
+  and `use rpc(NAME)` works in `check-dir`. The library functions are `check_names` and
+  `check_file_names`.
 - **Editing a `.pact` file rebuilds the pack that reads it.**
   `pack_types!(file = "...")` didn't tell cargo about its file, so a build after
   editing only the `.pact` kept the old interface in the wasm. Nor did the readers

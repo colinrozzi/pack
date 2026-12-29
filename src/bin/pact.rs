@@ -1,14 +1,14 @@
 //! Pact CLI - tools for working with Pact interface definitions
 //!
 //! Commands:
-//!   pact check <file.pact>    - Parse and validate a pact file
-//!   pact check-dir <dir>      - Parse all pact files and validate cross-file references
+//!   pact check <file.pact>    - Parse a pact file and check that every name is defined
+//!   pact check-dir <dir>      - The same for all pact files in a directory, together
 //!   pact codegen <file>       - Generate Rust code from a pact file or directory
 
 use clap::{Parser, Subcommand};
 use packr::{
-    codegen, parse_pact_dir_with_registry, parse_pact_file, PactInterface, Type, TypeDef,
-    TypeRegistry,
+    check_file_names, check_names, codegen, parse_pact_dir, parse_pact_dir_with_registry,
+    parse_pact_file, NameError, PactInterface, Type, TypeDef,
 };
 use std::path::PathBuf;
 
@@ -22,13 +22,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Parse and validate a single pact file
+    /// Parse a pact file and check that every type and interface it names is defined
+    ///
+    /// `use NAME` finds an interface in the file, or in NAME.pact beside it.
     Check {
         /// Path to the .pact file
         file: PathBuf,
     },
 
-    /// Parse all pact files in a directory and validate cross-file references
+    /// Parse all pact files in a directory and check them together
+    ///
+    /// `use NAME` finds an interface in any of them.
     CheckDir {
         /// Path to the directory
         dir: PathBuf,
@@ -56,72 +60,35 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn check_command(file: &PathBuf) -> anyhow::Result<()> {
-    let interface = parse_pact_file(file).map_err(|e| anyhow::anyhow!("{}", e))?;
+    let interface = parse_pact_file(file)?;
+    report(&check_file_names(&interface, file)?)?;
 
     print_interface_summary(&interface, 0);
-    println!("\n✓ {} parsed successfully", file.display());
+    println!("\n✓ {}: every name is defined", file.display());
     Ok(())
 }
 
 fn check_dir_command(dir: &PathBuf) -> anyhow::Result<()> {
-    let (root, registry) =
-        parse_pact_dir_with_registry(dir).map_err(|e| anyhow::anyhow!("{}", e))?;
+    let root = parse_pact_dir(dir)?;
+    report(&check_names(&root))?;
 
     println!("Parsed {} interfaces:", root.children.len());
     for child in &root.children {
         print_interface_summary(child, 1);
     }
-
-    // Validate all use declarations
-    println!("\nValidating cross-file references...");
-    let mut errors = Vec::new();
-
-    for child in &root.children {
-        validate_uses(child, &registry, &mut errors);
-    }
-
-    if errors.is_empty() {
-        println!("✓ All references valid");
-    } else {
-        println!("\nErrors:");
-        for error in &errors {
-            println!("  ✗ {}", error);
-        }
-        return Err(anyhow::anyhow!("{} validation error(s)", errors.len()));
-    }
-
+    println!("\n✓ {}: every name is defined", dir.display());
     Ok(())
 }
 
-fn validate_uses(interface: &PactInterface, registry: &TypeRegistry, errors: &mut Vec<String>) {
-    for use_decl in &interface.uses {
-        match registry.resolve_use(use_decl) {
-            Ok(types) => {
-                if use_decl.items.is_empty() {
-                    println!(
-                        "  ✓ {}: use {} (all {} types)",
-                        interface.name,
-                        use_decl.interface,
-                        types.len()
-                    );
-                } else {
-                    println!(
-                        "  ✓ {}: use {}.{{{}}}",
-                        interface.name,
-                        use_decl.interface,
-                        use_decl.items.join(", ")
-                    );
-                }
-            }
-            Err(e) => {
-                errors.push(format!("{}: {}", interface.name, e));
-            }
-        }
+/// Print the errors, and fail if there are any.
+fn report(errors: &[NameError]) -> anyhow::Result<()> {
+    for error in errors {
+        eprintln!("{error}");
     }
-
-    // Recurse into children
-    for child in &interface.children {
-        validate_uses(child, registry, errors);
+    match errors.len() {
+        0 => Ok(()),
+        1 => anyhow::bail!("1 name isn't defined"),
+        n => anyhow::bail!("{n} names aren't defined"),
     }
 }
 

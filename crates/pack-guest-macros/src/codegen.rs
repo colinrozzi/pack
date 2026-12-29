@@ -719,7 +719,7 @@ fn generate_to_value_for_import(ty: &Type, expr: TokenStream) -> TokenStream {
 // ============================================================================
 
 /// Format a Pact function signature as a string
-fn format_function_signature(func: &Function) -> String {
+pub fn format_function_signature(func: &Function) -> String {
     let params: Vec<String> = func
         .params
         .iter()
