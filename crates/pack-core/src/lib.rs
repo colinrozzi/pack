@@ -18,7 +18,8 @@
 //! ## What's here
 //!
 //! - The **execution cluster** (host → guest): [`backend`] (the traits) and
-//!   [`abi_call`] (the export call path, generic over [`WasmInstance`]).
+//!   [`abi_call`] (the export call path, generic over [`WasmInstance`]). [`globals`] is
+//!   how a backend lets the host read a guest's globals.
 //! - The **host-import cluster** (guest → host): [`host`] (the [`HostImports`]
 //!   registry, the [`HostCallCtx`] backend seam, and the `dispatch_host_import`
 //!   trampoline) and [`interceptor`] (record/replay). Store-data model is
@@ -27,6 +28,7 @@
 
 pub mod abi_call;
 pub mod backend;
+pub mod globals;
 pub mod host;
 pub mod interceptor;
 pub mod metadata;
@@ -36,6 +38,7 @@ pub use abi_call::{
     call_with_value, CallError, INPUT_BUFFER_OFFSET, RESULT_LEN_OFFSET, RESULT_PTR_OFFSET,
 };
 pub use backend::{EngineError, TrapKind, Val, WasmEngine, WasmInstance};
+pub use globals::{Global, GlobalValue};
 pub use host::{
     dispatch_host_import, host_call_future, host_fn, typed_host_fn, HostCallCtx, HostError, HostFn,
     HostImport, HostImports,

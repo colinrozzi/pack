@@ -21,3 +21,4 @@ js-sys = "0.3"
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
+wat = "1.0"  # guests with globals, written in WAT

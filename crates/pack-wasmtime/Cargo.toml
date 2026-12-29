@@ -10,7 +10,8 @@ description = "The native (wasmtime) backend for packr-core's environment-agnost
 packr-core = { workspace = true }
 wasmtime = "27"
 async-trait = "0.1"
+# wasmtime takes modules in the text format too, so `compile` has to read it itself.
+wat = "1.0"
 
 [dev-dependencies]
-wat = "1.0"  # guests that trap, written in WAT
 tokio = { version = "1.0", features = ["rt-multi-thread", "macros"] }

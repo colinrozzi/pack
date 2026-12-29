@@ -80,7 +80,7 @@ pub async fn call_resume(
     let instance = linker
         .instantiate_async(&mut store, module)
         .await
-        .map_err(|e| CallError::Engine(packr_core::EngineError::Instantiate(e.to_string())))?;
+        .map_err(|e| CallError::Engine(packr_core::EngineError::Instantiate(crate::reason(&e))))?;
     let memory = instance
         .get_memory(&mut store, "memory")
         .ok_or(CallError::Engine(packr_core::EngineError::NoMemory))?;

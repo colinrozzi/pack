@@ -10,6 +10,16 @@
   them, and the rest stay imports for the host. In the library,
   `compose::compose_auto` composes like this, and `compose::auto_link` returns the
   links it would use. `compose::compose` still wires exactly the links it is given.
+- **The host can read a guest's globals.** `WasmInstance::globals`, in
+  `packr-wasmtime` and `packr-web`, gives every global with its index, its name if
+  the wasm has one, and its value at that moment, whether or not the guest exports
+  it. It works after a trap, so a post-mortem of a Granite actor, which keeps its
+  state in globals, can tell which value is current. packr stores nothing.
+  To make them readable, `compile` adds an export to the module for each global.
+  `has_export` and `export_names` leave those out, and the offsets in a trap's
+  message are still those of the wasm you gave; a `wasmtime::Module` from
+  `WasmtimeEngine::compile` does list them. The older `packr::Runtime` and
+  `packr::AsyncRuntime` don't have this.
 
 ### Changed
 
