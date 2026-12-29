@@ -1,6 +1,6 @@
 # Composite Design Document
 
-> **Early design.** This is the original design, from when Pack was called Composite. The problem, the Pact dialect and the graph ABI still hold. The execution parts are out of date: Pack runs on wasmtime, not wasmi, and packages are combined with `packr compose` (see [component-composition.md](component-composition.md)). For how to use Pack, start with the [README](../README.md).
+> **Early design.** This is the original design, from when Pack was called Composite. The problem, the Pact dialect and the graph ABI still hold. The execution parts are out of date: Pack runs on wasmtime, not wasmi, and packs are combined with `packr compose` (see [component-composition.md](component-composition.md)). For how to use Pack, start with the [README](../README.md).
 
 ## Problem Statement
 
@@ -48,8 +48,8 @@ variant sexpr {
 }
 ```
 
-**Key insight**: The package boundary becomes a natural serialization point.
-Packages internally can represent recursive data however they want; only the
+**Key insight**: The pack boundary becomes a natural serialization point.
+Packs internally can represent recursive data however they want; only the
 boundary encoding is specified.
 
 ## Design Principles
@@ -68,7 +68,7 @@ explicit adapters at the boundary.
 
 ### 3. Pluggable Execution
 
-Composite doesn't reimplement WASM execution. It provides a package layer that works with existing WASM runtimes:
+Composite doesn't reimplement WASM execution. It provides a pack layer that works with existing WASM runtimes:
 
 ```rust
 trait WasmExecutor {
@@ -83,8 +83,8 @@ Initial implementation uses `wasmi` for simplicity; can swap to `wasmtime` for p
 ### 4. Symmetric ABI
 
 All values use the same ABI regardless of direction:
-- Host → Package: encode to graph buffer, write to memory, pass (ptr, len)
-- Package → Host: package writes buffer, returns (ptr, len), host decodes
+- Host → Pack: encode to graph buffer, write to memory, pass (ptr, len)
+- Pack → Host: pack writes buffer, returns (ptr, len), host decodes
 
 This symmetry simplifies the mental model and implementation.
 
@@ -137,11 +137,11 @@ type definitions in the same namespace.
 - Validated against the Pact schema at the boundary
 - Supports shared subtrees and cycles
 
-### Layer 4: Package Linker
+### Layer 4: Pack Linker
 
 ```rust
 impl Runtime {
-    fn instantiate(&mut self, package: &Package) -> Instance {
+    fn instantiate(&mut self, pack: &Pack) -> Instance {
         // For each import:
         //   Bind with graph-encoded ABI wrappers
 
@@ -328,9 +328,9 @@ This keeps encoding deterministic and stable across toolchains.
 
 Values cross the boundary as (ptr, len) buffers:
 
-- Host -> Package: host allocates buffer in package memory (via allocator
+- Host -> Pack: host allocates buffer in pack memory (via allocator
   import), passes (ptr, len), then frees after call returns.
-- Package -> Host: package allocates buffer in its memory, returns (ptr,
+- Pack -> Host: pack allocates buffer in its memory, returns (ptr,
   len), and exposes a `free` export for host to release.
 
 This mirrors the established string/list ownership pattern.
@@ -381,15 +381,15 @@ Serialization overhead vs fixed-layout ABI:
 - [x] Memory read/write for data passing
 - [x] Graph ABI integration (`write_value`, `read_value`, `call_with_value`)
 - [x] Host function binding (`host.log`, `host.alloc`)
-- [x] Package instantiation with imports
+- [x] Pack instantiation with imports
 
-### Phase 3: Packages ✓
+### Phase 3: Packs ✓
 - [x] Shared `composite-abi` crate (no_std compatible)
-- [x] Rust package examples (echo, logger)
-- [x] Packages calling host imports
+- [x] Rust pack examples (echo, logger)
+- [x] Packs calling host imports
 
 ### Phase 4
-- [x] Package-to-package linking (`packr compose`)
+- [x] Pack-to-pack linking (`packr compose`)
 - [ ] More host functions (file I/O, networking)
 - [ ] Resource types (handles for host objects)
 - [ ] Async/streaming for large values
@@ -405,7 +405,7 @@ Serialization overhead vs fixed-layout ABI:
 
 ### Target Use Case
 
-Round-trip a minimal recursive `node` value across the package boundary using
+Round-trip a minimal recursive `node` value across the pack boundary using
 the graph-encoded ABI.
 
 Example Pact type:
@@ -435,10 +435,10 @@ variant lit {
 
 - Parse Pact with recursive and mutually recursive type definitions.
 - Encode/decode recursive values to/from the graph buffer.
-- Instantiate a package in `wasmi`.
+- Instantiate a pack in `wasmi`.
 - Host calls an exported function taking a recursive type and receives a
   recursive return.
-- Package calls a host import taking a recursive type and receives a
+- Pack calls a host import taking a recursive type and receives a
   recursive return.
 
 ### Acceptance Tests
@@ -447,9 +447,9 @@ variant lit {
    without error.
 2. **Round-trip encode/decode**: Encoding then decoding a deeply nested `node`
    yields structural equality.
-3. **Package -> Host**: A package returns a transformed `node` (e.g.,
+3. **Pack -> Host**: A pack returns a transformed `node` (e.g.,
    wraps a leaf in a list) and the host decodes it correctly.
-4. **Host -> Package**: Host passes a recursive `node` to a package
+4. **Host -> Pack**: Host passes a recursive `node` to a pack
    function and gets the expected response.
 5. **Validation**: Malformed buffers and type mismatches are rejected with
    stable error codes.

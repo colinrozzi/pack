@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 mod common;
-use common::build_package;
+use common::build_pack;
 
 /// Count the memories in a wasm module via walrus.
 fn memory_count(wasm: &[u8]) -> usize {
@@ -43,7 +43,7 @@ fn memory_count(wasm: &[u8]) -> usize {
 
 /// Build the two fixtures.
 fn build_all() -> (Vec<u8>, Vec<u8>) {
-    (build_package("comp-app"), build_package("comp-async-math"))
+    (build_pack("comp-app"), build_pack("comp-async-math"))
 }
 
 #[tokio::test]

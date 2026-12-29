@@ -1,8 +1,8 @@
-//! packr finds a package's interface wherever the linker put it.
+//! packr finds a pack's interface wherever the linker put it.
 //!
-//! The linker puts a package's constants in one data segment, in an order of its
+//! The linker puts a pack's constants in one data segment, in an order of its
 //! own, so the interface can be anywhere in it. `find_cgrf_metadata` used to look
-//! only at the start of each segment: ntwk's causal package, whose interface came
+//! only at the start of each segment: ntwk's causal pack, whose interface came
 //! after other constants, had "no Pack metadata".
 
 use packr::compose::{compose, Component, GraphLink};
@@ -13,7 +13,7 @@ use std::process::Command;
 use walrus::{DataKind, Module};
 
 mod common;
-use common::{build_package, build_package_debug};
+use common::build_pack;
 
 /// Where the interface is in its data segment.
 fn offset_in_segment(wasm: &[u8]) -> usize {
@@ -33,12 +33,12 @@ fn interface(wasm: &[u8]) -> MetadataWithHashes {
     decode_metadata_with_hashes(&bytes).expect("the interface decodes")
 }
 
-/// `packages/hello` as the linker lays it out in a debug build, after other
-/// constants. No layout is forced here: if a new toolchain puts the interface
-/// first, this fails, and needs another package.
+/// `packs/interface-not-first` has a constant that is laid out before its
+/// interface. If a new toolchain puts the interface first all the same, this
+/// fails, and the pack needs another way.
 #[test]
-fn a_linked_package_whose_interface_is_not_first() {
-    let wasm = build_package_debug("hello");
+fn a_linked_pack_whose_interface_is_not_first() {
+    let wasm = build_pack("interface-not-first");
     assert_ne!(
         offset_in_segment(&wasm),
         0,
@@ -46,15 +46,16 @@ fn a_linked_package_whose_interface_is_not_first() {
     );
 
     let found = interface(&wasm);
-    let released = interface(&build_package("hello"));
+    // The same interface, in a pack without the constant.
+    let plain = interface(&build_pack("math-wrong"));
     assert!(!found.export_hashes.is_empty());
     let hashes = |m: &MetadataWithHashes| {
         let all = m.import_hashes.iter().chain(&m.export_hashes);
         all.map(|h| (h.name.clone(), h.hash)).collect::<Vec<_>>()
     };
-    assert_eq!(hashes(&found), hashes(&released));
+    assert_eq!(hashes(&found), hashes(&plain));
 
-    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("hello-debug.wasm");
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("interface-not-first.wasm");
     std::fs::write(&path, &wasm).expect("write the wasm");
     let out = Command::new(env!("CARGO_BIN_EXE_packr"))
         .arg("inspect")
@@ -74,9 +75,9 @@ fn encoded(name: &str) -> Vec<u8> {
     iface.add_function(Function::with_signature(name, vec![], vec![]));
     let mut exports = Arena::new("exports");
     exports.add_child(iface);
-    let mut package = Arena::new("package");
-    package.add_child(exports);
-    encode_metadata_with_hashes(&package).expect("encode")
+    let mut pack = Arena::new("package");
+    pack.add_child(exports);
+    encode_metadata_with_hashes(&pack).expect("encode")
 }
 
 fn exported(wasm: &[u8]) -> String {
@@ -97,7 +98,7 @@ fn pack_types(memory: u32, addr: usize, len: usize) -> String {
     )
 }
 
-/// The package says where its interface is, so other data that looks like one,
+/// The pack says where its interface is, so other data that looks like one,
 /// before it or at the start of a segment, isn't taken for it.
 #[test]
 fn other_encoded_data_is_not_the_interface() {
@@ -153,8 +154,8 @@ fn a_module_without_an_interface_has_none() {
 /// Compose checks a link's interface hashes only when it finds both sides'
 /// interfaces: one it couldn't find let a mismatched link through.
 #[test]
-fn a_link_to_a_package_whose_interface_is_not_first_is_checked() {
-    let provider = build_package_debug("math-wrong");
+fn a_link_to_a_pack_whose_interface_is_not_first_is_checked() {
+    let provider = build_pack("interface-not-first");
     assert_ne!(
         offset_in_segment(&provider),
         0,
@@ -167,7 +168,7 @@ fn a_link_to_a_package_whose_interface_is_not_first_is_checked() {
     };
     let result = compose(
         vec![
-            component("app", build_package("comp-actor"), true),
+            component("app", build_pack("comp-actor"), true),
             component("math", provider, false),
         ],
         &[GraphLink {

@@ -13,6 +13,20 @@ model lacks, such as recursive data types.
 
 *Colin, 2026-12-25.*
 
+## What packr builds is a pack
+
+The thing `packr` builds is called a **pack**, not a "packr package". A pack is named
+`pack:<name>@<version>`, or by its content, `pack:sha256:<hex>`. The app to distribute
+packs is [colinrozzi/pack-registry](https://github.com/colinrozzi/pack-registry).
+
+**Why:** "saying packr packages all the time is crazy".
+
+**So:** say "pack" in code, messages and docs. "Package" is for other things that have the
+name: a Cargo or nix package, or the `package` in a Pact path (`namespace:package/interface`).
+`packr` stays the tool's name, and its crates keep theirs.
+
+*Colin, 2026-12-28.*
+
 ## A small type system
 
 Pact's types describe the data that crosses the boundary between wasm guests: data types,
@@ -49,7 +63,7 @@ or runs against an old build. The tools the tests need, such as binaryen, are pi
 dev shell.
 
 **Why:** compose tests used to pass on a stale wasm, or print SKIP and pass, so they could
-hide a broken package.
+hide a broken pack.
 
 *Decided 2026-12-25 (tickets t-2b38f4, t-38e611; #153).*
 

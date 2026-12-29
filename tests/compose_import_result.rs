@@ -1,7 +1,7 @@
 //! Regression test for the `#[import_from]` `Result`/`Option` decode fix.
 //!
 //! `comp-result-app` declares `#[import_from("mathr")] fn checked(n: i64) ->
-//! Result<i64, String>` — a `Result`-returning PACKAGE import. Under the old
+//! Result<i64, String>` — a `Result`-returning PACK import. Under the old
 //! macro (which decoded the import result via `result.try_into()` /
 //! `TryFrom<Value>`) that fixture would not even COMPILE, because the composite
 //! ABI implements `FromValue` for `Result`/`Option` but not `TryFrom<Value>`;
@@ -17,14 +17,14 @@ use packr::compose::{compose, Component, GraphLink};
 use packr::runtime::Runtime;
 
 mod common;
-use common::build_package;
+use common::build_pack;
 
 #[test]
 fn import_from_decodes_a_result_return_without_a_shim() {
     // `comp-result-app` only compiles if `#[import_from]` decodes a `Result`
     // return through `FromValue`, not `TryFrom<Value>`.
-    let prov = build_package("math-result");
-    let app = build_package("comp-result-app");
+    let prov = build_pack("math-result");
+    let app = build_pack("comp-result-app");
 
     let components = vec![
         Component {

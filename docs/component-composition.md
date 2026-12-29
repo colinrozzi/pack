@@ -7,8 +7,8 @@ Granite components compose. The sections below keep the design order, so
 
 ## Goal
 
-packr's answer to the WebAssembly Component Model: a package is a standalone
-wasm entity, and packages can be **composed** into a new package — a single
+packr's answer to the WebAssembly Component Model: a pack is a standalone
+wasm entity, and packs can be **composed** into a new pack — a single
 distributable binary — with all wiring done at the wasm level, over a
 language-neutral value ABI (the Graph ABI). The differentiator vs. the standard
 Component Model is packr's reason to exist: **recursive value types** (ASTs,
@@ -34,7 +34,7 @@ Composition here keeps every component's memory **separate** (see below), so
 there is nothing to reconcile.
 
 A single actor remains a plain `cargo build` (the 0.11.0 model is untouched).
-Composition is an **opt-in** build step, only when combining packages.
+Composition is an **opt-in** build step, only when combining packs.
 
 ## Concepts
 
@@ -143,7 +143,7 @@ composite).
 
 **Status: DONE.** Composition works when a component does an ASYNC host call
 (suspends). Acceptance test: `tests/compose_async.rs`, fixture
-`packages/comp-async-math` (exports `math.double`, calls a residual `host.tick`
+`packs/comp-async-math` (exports `math.double`, calls a residual `host.tick`
 before returning `n*2`), composed against `comp-app` (entry) and run under the
 `AsyncRuntime` with `tick` provided as a genuinely-awaiting host fn.
 

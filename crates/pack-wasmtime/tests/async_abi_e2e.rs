@@ -16,11 +16,11 @@ use packr_wasmtime::{call_resume, WasmtimeEngine};
 
 #[path = "../../../tests/common/mod.rs"]
 mod common;
-use common::build_package;
+use common::build_pack;
 
 #[tokio::test]
 async fn async_host_call_through_pending_resume() {
-    let wasm = build_package("async-adder");
+    let wasm = build_pack("async-adder");
 
     let engine = WasmtimeEngine::new();
     let module = engine.compile(&wasm).await.expect("compile");
@@ -74,7 +74,7 @@ impl CallInterceptor for Recorder {
 /// The interceptor sees the async host call at resume time (record path).
 #[tokio::test]
 async fn interceptor_records_the_host_call() {
-    let wasm = build_package("async-adder");
+    let wasm = build_pack("async-adder");
     let engine = WasmtimeEngine::new();
     let module = engine.compile(&wasm).await.expect("compile");
 
@@ -127,7 +127,7 @@ impl CallInterceptor for Replay {
 /// recorded value.
 #[tokio::test]
 async fn replay_short_circuits_the_host_fn() {
-    let wasm = build_package("async-adder");
+    let wasm = build_pack("async-adder");
     let engine = WasmtimeEngine::new();
     let module = engine.compile(&wasm).await.expect("compile");
 

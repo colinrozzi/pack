@@ -155,7 +155,7 @@ This produces a stable hash even for recursive structures.
 
 ## Metadata Format
 
-Package metadata includes interface hashes:
+Pack metadata includes interface hashes:
 
 ```
 record package-metadata {
@@ -177,11 +177,11 @@ record interface-hash {
 
 1. Parse Pact interface definitions
 2. Compute hash for each type, function, interface
-3. Embed hashes in package metadata
+3. Embed hashes in pack metadata
 
 ### At Runtime
 
-1. Load package, call `__pack_types` to get metadata
+1. Load pack, call `__pack_types` to get metadata
 2. Decode `import-hashes` and `export-hashes`
 3. For each import, check if provider's export hash matches
 4. Mismatch → error with details

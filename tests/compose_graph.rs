@@ -20,7 +20,7 @@ use packr::runtime::Runtime;
 use std::process::Command;
 
 mod common;
-use common::build_package;
+use common::build_pack;
 
 /// Count the memories in a wasm module via walrus.
 fn memory_count(wasm: &[u8]) -> usize {
@@ -31,9 +31,9 @@ fn memory_count(wasm: &[u8]) -> usize {
 /// Build the three fixtures.
 fn build_all() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     (
-        build_package("comp-app2"),
-        build_package("math-real"),
-        build_package("comp-util"),
+        build_pack("comp-app2"),
+        build_pack("math-real"),
+        build_pack("comp-util"),
     )
 }
 

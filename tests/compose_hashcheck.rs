@@ -12,7 +12,7 @@
 use packr::compose::{compose, Component, GraphLink};
 
 mod common;
-use common::build_package;
+use common::build_pack;
 
 fn app_math_link() -> Vec<GraphLink> {
     vec![GraphLink {
@@ -41,14 +41,14 @@ fn components(app: Vec<u8>, provider: Vec<u8>) -> Vec<Component> {
 
 #[test]
 fn matching_interface_hashes_compose_ok() {
-    let (app, good) = (build_package("comp-app"), build_package("math-real"));
+    let (app, good) = (build_pack("comp-app"), build_pack("math-real"));
 
     compose(components(app, good), &app_math_link()).expect("matching interfaces compose");
 }
 
 #[test]
 fn mismatched_interface_hashes_are_rejected() {
-    let (app, wrong) = (build_package("comp-app"), build_package("math-wrong"));
+    let (app, wrong) = (build_pack("comp-app"), build_pack("math-wrong"));
 
     let err = match compose(components(app, wrong), &app_math_link()) {
         Ok(_) => panic!(

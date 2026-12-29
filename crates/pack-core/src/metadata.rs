@@ -1,6 +1,6 @@
-//! Read-side package metadata: CGRF decoding + interface hashing.
+//! Read-side pack metadata: CGRF decoding + interface hashing.
 //!
-//! Packages embed CGRF-encoded metadata (it starts with [`CGRF_MAGIC`]) in their
+//! Packs embed CGRF-encoded metadata (it starts with [`CGRF_MAGIC`]) in their
 //! wasm's data, and `__pack_types` answers with its address. This module statically extracts and decodes that metadata
 //! into the pact AST ([`packr_abi::types`]), and computes content-addressed
 //! Merkle-tree interface hashes for O(1) compatibility checking.
@@ -284,7 +284,7 @@ pub struct MetadataWithHashes {
 /// Errors that can occur when reading metadata.
 #[derive(Debug, thiserror::Error)]
 pub enum MetadataError {
-    #[error("package does not export __pack_types")]
+    #[error("pack does not export __pack_types")]
     NotFound,
 
     #[error("metadata call failed: {0}")]
@@ -308,7 +308,7 @@ pub enum MetadataError {
 // ============================================================================
 
 // These tag numbers MUST be preserved for backwards compatibility with existing
-// WASM packages. The CGRF wire format uses these variant tags to encode types.
+// WASM packs. The CGRF wire format uses these variant tags to encode types.
 const TAG_BOOL: u32 = 0;
 const TAG_U8: u32 = 1;
 const TAG_U16: u32 = 2;
@@ -345,7 +345,7 @@ pub const CGRF_MAGIC: [u8; 4] = [0x43, 0x47, 0x52, 0x46];
 /// no instantiation required. Returns `None` if the module carries no packr
 /// metadata (e.g. a non-packr module).
 ///
-/// The linker may put the metadata anywhere in a data segment, among the package's
+/// The linker may put the metadata anywhere in a data segment, among the pack's
 /// other constants. `__pack_types` answers with its address, so that constant in its
 /// body is followed to the data. A module whose `__pack_types` doesn't lead to any is
 /// searched for a segment that starts with [`CGRF_MAGIC`].
@@ -1095,7 +1095,7 @@ fn decode_variant_type(value: Value, type_defs: &mut Vec<TypeDef>) -> Result<Typ
     }
 }
 
-/// Decode the `type-params` metadata field (a list of `{name}`). Packages built
+/// Decode the `type-params` metadata field (a list of `{name}`). Packs built
 /// with packr 0.25 or earlier also have a `constraint` in each, which was never
 /// checked and is ignored.
 fn decode_type_param_list(val: Value) -> Result<Vec<TypeParam>, MetadataError> {

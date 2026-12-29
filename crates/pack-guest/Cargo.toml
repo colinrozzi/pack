@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Guest-side helpers for Pack WASM packages"
+description = "Guest-side helpers for writing packs"
 
 [lib]
 name = "packr_guest"
@@ -16,7 +16,7 @@ name = "packr_guest"
 default = ["derive"]
 derive = ["dep:packr-derive"]
 # Building the guest as a PIC side module (relocation-model=pic + -shared, the
-# package-composition recipe). Newer rustc (>1.92) injects
+# pack-composition recipe). Newer rustc (>1.92) injects
 # `--export=__heap_base` / `--export=__data_end` into the wasm-cdylib link, which
 # lld cannot satisfy under `-shared` (the heap base is provided by the loader via
 # the GOT). This feature defines placeholder symbols so those injected exports

@@ -1,5 +1,5 @@
 //! CI guard for the canonical stateful message-server actor
-//! (`packages/message-server-actor`) — the reference for a typed-actor-state
+//! (`packs/message-server-actor`) — the reference for a typed-actor-state
 //! guest with state-threaded handlers, including the multi-return shape
 //! (`Result<(State, (Response,)), String>`).
 //!
@@ -7,9 +7,9 @@
 //! can't silently drift.
 
 mod common;
-use common::build_package;
+use common::build_pack;
 
 #[test]
 fn message_server_actor_compiles() {
-    build_package("message-server-actor");
+    build_pack("message-server-actor");
 }

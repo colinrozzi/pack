@@ -2,15 +2,32 @@
 
 ## Unreleased
 
+### Changed
+
+- **What packr builds is called a pack**, no longer a "package", in the API, error
+  messages, CLI help and docs. Existing code builds unchanged, and packs that are
+  already built still load.
+  - `packr::PackageMetadata` is now `packr::PackMetadata` (also in
+    `packr::metadata`). The old name is a deprecated alias in 0.27.0 and **is
+    removed in 0.28.0**.
+  - Messages that said "package" say "pack": `MetadataError::NotFound` is now
+    "pack does not export __pack_types", and the panic of an `#[import_from]`
+    function names the pack.
+  - In this repo, `packages/` is now `packs/`, and the example crates in it that
+    were named `*-package` are named `*-pack`.
+  - Unchanged: the `packr` binary and the crate names, `InterfacePath::package`
+    and Pact's `@package`, which are the `package` in `namespace:package/interface`,
+    and the names inside the metadata a pack carries.
+
 ### Fixed
 
-- **Editing a `.pact` file rebuilds the package that reads it.**
+- **Editing a `.pact` file rebuilds the pack that reads it.**
   `pack_types!(file = "...")` didn't tell cargo about its file, so a build after
   editing only the `.pact` kept the old interface in the wasm. Nor did the readers
   of the `pact/` directory: `world!()`, `pact!()`, `#[export]` and
   `#[import(pact = "...")]`. Build scripts no longer need to `touch` sources.
   Adding a file to `pact/` still isn't noticed until something else rebuilds the
-  package.
+  pack.
 
 ## v0.26.0 (2026-12-27)
 

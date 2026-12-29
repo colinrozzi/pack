@@ -1,6 +1,6 @@
-//! Package Runtime
+//! Pack Runtime
 //!
-//! Handles package instantiation, linking, and execution.
+//! Handles pack instantiation, linking, and execution.
 
 mod host;
 pub mod interceptor;
@@ -60,7 +60,7 @@ pub enum RuntimeError {
 /// State accessible to host functions
 #[derive(Clone)]
 pub struct HostState {
-    /// Log messages collected from the package
+    /// Log messages collected from the pack
     pub log_messages: Arc<Mutex<Vec<String>>>,
     /// Simple bump allocator state (next free offset)
     alloc_offset: Arc<Mutex<usize>>,
@@ -116,7 +116,7 @@ impl Default for HostImports {
     }
 }
 
-/// The package runtime
+/// The pack runtime
 pub struct Runtime {
     engine: Engine,
 }
@@ -234,7 +234,7 @@ pub(crate) fn assert_self_contained(module: &Module) -> Result<(), RuntimeError>
 // Async Runtime
 // ============================================================================
 
-/// An async-enabled package runtime.
+/// An async-enabled pack runtime.
 ///
 /// Use this when you need to register async host functions or call WASM
 /// functions asynchronously.
@@ -345,7 +345,7 @@ impl Default for AsyncRuntime {
 
 /// Register the default, per-instance `pack:alloc` provider on a linker.
 ///
-/// Since `setup_guest!()` makes every package import its allocator, every
+/// Since `setup_guest!()` makes every pack import its allocator, every
 /// instantiation must satisfy `pack:alloc`. This is the built-in default so
 /// the `AsyncInstance` API stays stable and callers (e.g. theater) don't have
 /// to supply an allocator.
@@ -546,7 +546,7 @@ pub struct AsyncInstance<T> {
     store: Store<T>,
     instance: WasmtimeInstance,
     interceptor: Option<Arc<dyn CallInterceptor>>,
-    /// Host-owned shared memory for PIC packages (which don't export memory).
+    /// Host-owned shared memory for PIC packs (which don't export memory).
     /// `None` for legacy modules that export their own memory.
     memory: Option<Memory>,
 }
@@ -792,14 +792,14 @@ impl<T: Send> AsyncInstance<T> {
             .map_err(|e| RuntimeError::WasmError(e.to_string()))
     }
 
-    /// Read embedded type metadata from the package (async).
+    /// Read embedded type metadata from the pack (async).
     ///
     /// Calls the `__pack_types` export to get CGRF-encoded metadata describing
-    /// the package's imports and exports. Returns `Err(MetadataError::NotFound)`
-    /// if the package doesn't export `__pack_types`.
+    /// the pack's imports and exports. Returns `Err(MetadataError::NotFound)`
+    /// if the pack doesn't export `__pack_types`.
     pub async fn types(
         &mut self,
-    ) -> Result<crate::metadata::PackageMetadata, crate::metadata::MetadataError> {
+    ) -> Result<crate::metadata::PackMetadata, crate::metadata::MetadataError> {
         let types_func = self
             .instance
             .get_typed_func::<(i32, i32), i32>(&mut self.store, "__pack_types")
@@ -843,7 +843,7 @@ impl<T: Send> AsyncInstance<T> {
         crate::metadata::decode_metadata(&metadata_bytes)
     }
 
-    /// Read embedded type metadata with interface hashes from the package (async).
+    /// Read embedded type metadata with interface hashes from the pack (async).
     ///
     /// Like `types()`, but also decodes interface hashes for compatibility checking.
     pub async fn types_with_hashes(
@@ -1039,7 +1039,7 @@ impl InstanceWithHost {
         &self.state
     }
 
-    /// Get all log messages from the package
+    /// Get all log messages from the pack
     pub fn get_logs(&self) -> Vec<String> {
         self.state.get_logs()
     }
@@ -1246,14 +1246,14 @@ impl InstanceWithHost {
         Ok(())
     }
 
-    /// Read embedded type metadata from the package.
+    /// Read embedded type metadata from the pack.
     ///
     /// Calls the `__pack_types` export to get CGRF-encoded metadata describing
-    /// the package's imports and exports. Returns `Err(MetadataError::NotFound)`
-    /// if the package doesn't export `__pack_types`.
+    /// the pack's imports and exports. Returns `Err(MetadataError::NotFound)`
+    /// if the pack doesn't export `__pack_types`.
     pub fn types(
         &mut self,
-    ) -> Result<crate::metadata::PackageMetadata, crate::metadata::MetadataError> {
+    ) -> Result<crate::metadata::PackMetadata, crate::metadata::MetadataError> {
         let types_func = self
             .instance
             .get_typed_func::<(i32, i32), i32>(&mut self.store, "__pack_types")
@@ -1296,7 +1296,7 @@ impl InstanceWithHost {
         crate::metadata::decode_metadata(&metadata_bytes)
     }
 
-    /// Read embedded type metadata with interface hashes from the package.
+    /// Read embedded type metadata with interface hashes from the pack.
     ///
     /// Like `types()`, but also decodes interface hashes for compatibility checking.
     pub fn types_with_hashes(
@@ -1556,14 +1556,14 @@ impl<T> Instance<T> {
         Ok(())
     }
 
-    /// Read embedded type metadata from the package.
+    /// Read embedded type metadata from the pack.
     ///
     /// Calls the `__pack_types` export to get CGRF-encoded metadata describing
-    /// the package's imports and exports. Returns `Err(MetadataError::NotFound)`
-    /// if the package doesn't export `__pack_types`.
+    /// the pack's imports and exports. Returns `Err(MetadataError::NotFound)`
+    /// if the pack doesn't export `__pack_types`.
     pub fn types(
         &mut self,
-    ) -> Result<crate::metadata::PackageMetadata, crate::metadata::MetadataError> {
+    ) -> Result<crate::metadata::PackMetadata, crate::metadata::MetadataError> {
         let types_func = self
             .instance
             .get_typed_func::<(i32, i32), i32>(&mut self.store, "__pack_types")
@@ -1606,7 +1606,7 @@ impl<T> Instance<T> {
         crate::metadata::decode_metadata(&metadata_bytes)
     }
 
-    /// Read embedded type metadata with interface hashes from the package.
+    /// Read embedded type metadata with interface hashes from the pack.
     ///
     /// Like `types()`, but also decodes interface hashes for compatibility checking.
     pub fn types_with_hashes(

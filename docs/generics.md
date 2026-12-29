@@ -16,7 +16,7 @@ encodes byte-identically to the equivalent hand-written monomorphic record.
 Two consequences:
 
 - **No wire-format change.** Generics ship as a backward-compatible minor.
-  Existing packages and non-generic code are byte-for-byte unaffected.
+  Existing packs and non-generic code are byte-for-byte unaffected.
 - **No monomorphization.** A pact generic maps 1:1 onto a Rust generic; there is
   no `pair_u32_string` type explosion.
 
@@ -126,7 +126,7 @@ packr_guest::pack_types! {
 ```
 
 The guest embeds the parameter (and the references to it in signatures) into the
-package's `__pack_types` metadata, which is what composition reads to reconcile
+pack's `__pack_types` metadata, which is what composition reads to reconcile
 the link. A hand-written generic component needs nothing more than this.
 
 ## Recursive types

@@ -1,29 +1,29 @@
-//! Editing a `.pact` file rebuilds the package whose macros read it.
+//! Editing a `.pact` file rebuilds the pack whose macros read it.
 //!
 //! Cargo only knows about a file a macro reads if the macro says so. When one
 //! doesn't, `cargo build` after editing just the `.pact` keeps the old interface
-//! in the wasm. Each test makes a package in which one macro alone reads the
+//! in the wasm. Each test makes a pack in which one macro alone reads the
 //! file, builds it, edits only the file, and builds it again.
 
 use packr::metadata::{decode_metadata, find_cgrf_metadata};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-struct Package {
+struct Pack {
     name: &'static str,
     dir: PathBuf,
     pact: &'static str,
 }
 
-impl Package {
-    /// A package with `source` as its `src/lib.rs`, reading `pact` (a path in
-    /// the package).
+impl Pack {
+    /// A pack with `source` as its `src/lib.rs`, reading `pact` (a path in
+    /// the pack).
     fn new(name: &'static str, source: &str, pact: &'static str, content: &str) -> Self {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("pact-rebuild")
             .join(name);
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("src")).expect("create the package");
+        std::fs::create_dir_all(dir.join("src")).expect("create the pack");
         std::fs::create_dir_all(dir.join(pact).parent().unwrap()).expect("create pact's directory");
 
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -41,9 +41,9 @@ impl Package {
             format!("#![no_std]\nextern crate alloc;\npackr_guest::setup_guest!();\n{source}\n");
         std::fs::write(dir.join("src/lib.rs"), source).expect("write lib.rs");
 
-        let package = Package { name, dir, pact };
-        package.edit(content);
-        package
+        let pack = Pack { name, dir, pact };
+        pack.edit(content);
+        pack
     }
 
     fn edit(&self, content: &str) {
@@ -52,7 +52,7 @@ impl Package {
 
     /// The wasm, or cargo's output if the build fails.
     fn try_build(&self) -> Result<Vec<u8>, String> {
-        // Shared with `common::build_package`, so packr-guest is built once.
+        // One for all these tests, so packr-guest is built once.
         let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/fixtures");
         let output = Command::new("cargo")
             .args(["build", "--target", "wasm32-unknown-unknown"])
@@ -106,73 +106,73 @@ fn wasm_exports(wasm: &[u8]) -> Vec<String> {
 
 #[test]
 fn pack_types_file() {
-    let package = Package::new(
+    let pack = Pack::new(
         "rebuild-pack-types",
         r#"packr_guest::pack_types!(file = "actor.pact");"#,
         "actor.pact",
         "exports { before: func() -> string }",
     );
-    assert_eq!(exported_functions(&package.build()), ["before"]);
+    assert_eq!(exported_functions(&pack.build()), ["before"]);
 
-    package.edit("exports { after: func() -> string }");
-    assert_eq!(exported_functions(&package.build()), ["after"]);
+    pack.edit("exports { after: func() -> string }");
+    assert_eq!(exported_functions(&pack.build()), ["after"]);
 }
 
 #[test]
 fn export_name_from_the_pact_directory() {
-    let package = Package::new(
+    let pack = Pack::new(
         "rebuild-export",
         "#[packr_guest::export]\nfn run(n: i64) -> i64 { n }",
         "pact/world.pact",
         "world w { export before { run: func(n: s64) -> s64 } }",
     );
-    let exports = wasm_exports(&package.build());
+    let exports = wasm_exports(&pack.build());
     assert!(exports.contains(&"before.run".into()), "{exports:?}");
 
-    package.edit("world w { export after { run: func(n: s64) -> s64 } }");
-    let exports = wasm_exports(&package.build());
+    pack.edit("world w { export after { run: func(n: s64) -> s64 } }");
+    let exports = wasm_exports(&pack.build());
     assert!(exports.contains(&"after.run".into()), "{exports:?}");
 }
 
 #[test]
 fn import_from_the_pact_directory() {
-    let package = Package::new(
+    let pack = Pack::new(
         "rebuild-import",
         "#[packr_guest::import(pact = \"runtime.before\")]\npub fn before(n: i64);",
         "pact/world.pact",
         "interface runtime { before: func(n: s64) }",
     );
-    package.build();
+    pack.build();
 
-    package.edit("interface runtime { after: func(n: s64) }");
-    package.assert_build_misses("'runtime.before' not found");
+    pack.edit("interface runtime { after: func(n: s64) }");
+    pack.assert_build_misses("'runtime.before' not found");
 }
 
 #[test]
 fn pact_from_the_pact_directory() {
-    let package = Package::new(
+    let pack = Pack::new(
         "rebuild-pact",
         "packr_guest::pact!();\npub type Uses = Before;",
         "pact/world.pact",
         "world w { record before { x: s64 } }",
     );
-    package.build();
+    pack.build();
 
-    package.edit("world w { record after { x: s64 } }");
-    package.assert_build_misses("`Before`");
+    pack.edit("world w { record after { x: s64 } }");
+    pack.assert_build_misses("`Before`");
 }
 
 /// In a subdirectory, which `world!()` reads too.
 #[test]
 fn world_from_the_pact_directory() {
-    let package = Package::new(
+    let pack = Pack::new(
         "rebuild-world",
         "packr_guest::world!();\npub type Uses = Before;",
         "pact/deps/world.pact",
         "world w { record before { x: s64 } }",
     );
-    package.build();
+    pack.build();
 
-    package.edit("world w { record after { x: s64 } }");
-    package.assert_build_misses("`Before`");
+    pack.edit("world w { record after { x: s64 } }");
+    pack.assert_build_misses("`Before`");
 }

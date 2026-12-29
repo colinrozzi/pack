@@ -2,7 +2,7 @@
 //! backend-agnostic `packr_core` orchestration on the `packr-wasmtime` backend —
 //! no `wasmtime` types named at the call site.
 //!
-//! Packages are built fresh from the workspace so the guest's `packr-abi` always
+//! Packs are built fresh from the workspace so the guest's `packr-abi` always
 //! matches `packr-core`'s (a prebuilt fixture would go stale on any wire change).
 //! Built with `--export-memory --no-entry` they export their own memory.
 
@@ -17,13 +17,13 @@ use packr_wasmtime::WasmtimeEngine;
 
 #[path = "../../../tests/common/mod.rs"]
 mod common;
-use common::build_package;
+use common::build_pack;
 
 /// A self-contained actor (imports nothing) — exercises the execution cluster.
 /// `math-real` exports `double`, where `double(S64(n)) = 2n`.
 #[tokio::test]
 async fn self_contained_actor_roundtrips_through_the_backend() {
-    let wasm = build_package("math-real");
+    let wasm = build_pack("math-real");
 
     let engine = WasmtimeEngine::new();
     let module = engine.compile(&wasm).await.expect("compile");
@@ -49,7 +49,7 @@ async fn self_contained_actor_roundtrips_through_the_backend() {
 /// (input marshalled out, host fn invoked, output guest-allocated back).
 #[tokio::test]
 async fn host_import_actor_runs_through_the_backend() {
-    let wasm = build_package("adder-pic");
+    let wasm = build_pack("adder-pic");
 
     let engine = WasmtimeEngine::new();
     let module = engine.compile(&wasm).await.expect("compile");
@@ -119,7 +119,7 @@ impl CallInterceptor for Recorder {
 /// calls on the guest → export path.
 #[tokio::test]
 async fn export_interceptor_records_calls() {
-    let wasm = build_package("math-real");
+    let wasm = build_pack("math-real");
 
     let engine = WasmtimeEngine::new();
     let module = engine.compile(&wasm).await.expect("compile");
@@ -161,7 +161,7 @@ impl CallInterceptor for Replay {
 
 #[tokio::test]
 async fn export_interceptor_replays_without_calling_guest() {
-    let wasm = build_package("math-real");
+    let wasm = build_pack("math-real");
 
     let engine = WasmtimeEngine::new();
     let module = engine.compile(&wasm).await.expect("compile");

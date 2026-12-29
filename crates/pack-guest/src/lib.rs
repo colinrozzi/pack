@@ -1,6 +1,6 @@
-//! Guest-side helpers for Pack WASM packages.
+//! Guest-side helpers for writing packs.
 //!
-//! This crate provides macros and utilities for writing WASM packages
+//! This crate provides macros and utilities for writing WASM packs
 //! that use the Pack calling convention.
 //!
 //! # Example
@@ -169,7 +169,7 @@ where
 /// into every wasm-cdylib link. Under `-shared` (the PIC recipe) lld does not
 /// synthesize those symbols — the real heap base is supplied by the loader via
 /// the GOT — so the injected exports fail to resolve and the link aborts. These
-/// zero placeholders satisfy the exports; nothing reads them (the package drives
+/// zero placeholders satisfy the exports; nothing reads them (the pack drives
 /// allocation through `pack:alloc`, and the loader owns the heap via GOT globals).
 ///
 /// Gated behind `pic` because a NON-PIC (non-`-shared`) build's lld defines these
@@ -295,11 +295,11 @@ where
     }
 }
 
-/// A simple bump allocator for guest packages.
+/// A simple bump allocator for guest packs.
 ///
 /// **Note**: For most use cases, prefer `setup_guest!()` which uses dlmalloc.
 /// The bump allocator never deallocates memory, so it's only suitable for
-/// short-lived packages or those with predictable memory usage.
+/// short-lived packs or those with predictable memory usage.
 ///
 /// # Example
 ///
@@ -359,7 +359,7 @@ macro_rules! bump_allocator {
 
 /// Set up a panic handler that **traps** (emits a wasm `unreachable`).
 ///
-/// Use this in `no_std` packages. A guest panic must abort the instance so the
+/// Use this in `no_std` packs. A guest panic must abort the instance so the
 /// host observes a trap and reports a `Failed` termination — supervisors depend
 /// on that signal. A spinning `loop {}` would instead leave the actor a silent
 /// zombie (the host call never returns; no crash is ever reported), which is

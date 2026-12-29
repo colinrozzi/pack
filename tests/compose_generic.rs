@@ -22,7 +22,7 @@ use packr::compose::{compose, Component, GraphLink};
 use packr::runtime::Runtime;
 
 mod common;
-use common::build_package;
+use common::build_pack;
 
 /// Count the memories in a wasm module via walrus.
 fn memory_count(wasm: &[u8]) -> usize {
@@ -32,8 +32,8 @@ fn memory_count(wasm: &[u8]) -> usize {
 
 #[test]
 fn compose_generic_node_with_concrete_sm() {
-    let node = build_package("gen-node");
-    let sm = build_package("gen-sm");
+    let node = build_pack("gen-node");
+    let sm = build_pack("gen-sm");
 
     let components = vec![
         Component {

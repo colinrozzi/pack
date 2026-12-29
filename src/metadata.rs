@@ -1,6 +1,6 @@
-//! Host-side metadata types for package type information.
+//! Host-side metadata types for pack type information.
 //!
-//! Packages embed CGRF-encoded metadata accessible via `__pack_types`.
+//! Packs embed CGRF-encoded metadata accessible via `__pack_types`.
 //! This module provides types and a decoder for that metadata.
 //!
 //! Uses the unified type system from `crate::types`.
@@ -614,7 +614,7 @@ pub struct MetadataWithHashes {
 /// Errors that can occur when reading metadata.
 #[derive(Debug, thiserror::Error)]
 pub enum MetadataError {
-    #[error("package does not export __pack_types")]
+    #[error("pack does not export __pack_types")]
     NotFound,
 
     #[error("metadata call failed: {0}")]
@@ -635,7 +635,7 @@ pub enum MetadataError {
 // ============================================================================
 
 // These tag numbers MUST be preserved for backwards compatibility with existing
-// WASM packages. The CGRF wire format uses these variant tags to encode types.
+// WASM packs. The CGRF wire format uses these variant tags to encode types.
 const TAG_BOOL: u32 = 0;
 const TAG_U8: u32 = 1;
 const TAG_U16: u32 = 2;
@@ -1382,7 +1382,7 @@ fn encode_type_param_value(tp: &crate::types::TypeParam) -> Value {
 }
 
 /// Build the optional `type-params` metadata field. Returns `None` for a
-/// non-generic arena so existing (non-generic) packages encode byte-identically
+/// non-generic arena so existing (non-generic) packs encode byte-identically
 /// to before this field existed.
 fn type_params_field(arena: &Arena) -> Option<(String, Value)> {
     if arena.type_params.is_empty() {
@@ -1401,7 +1401,7 @@ fn type_params_field(arena: &Arena) -> Option<(String, Value)> {
     ))
 }
 
-/// Decode the `type-params` metadata field (a list of `{name}`). Packages built
+/// Decode the `type-params` metadata field (a list of `{name}`). Packs built
 /// with packr 0.25 or earlier also have a `constraint` in each, which was never
 /// checked and is ignored.
 fn decode_type_param_list(val: Value) -> Result<Vec<crate::types::TypeParam>, MetadataError> {
@@ -1534,6 +1534,13 @@ pub type FunctionSignature = Function;
 
 /// Legacy type alias for backward compatibility.
 /// Use `crate::types::Arena` instead.
+pub type PackMetadata = Arena;
+
+/// The old name of [`PackMetadata`].
+#[deprecated(
+    since = "0.27.0",
+    note = "renamed to `PackMetadata`; this alias goes in 0.28.0"
+)]
 pub type PackageMetadata = Arena;
 
 // ============================================================================
@@ -2717,7 +2724,7 @@ mod tests {
 
     #[test]
     fn type_param_constraint_in_older_metadata_is_ignored() {
-        // Packages built with packr 0.25 or earlier have a `constraint` too.
+        // Packs built with packr 0.25 or earlier have a `constraint` too.
         let old = Value::List {
             elem_type: crate::abi::ValueType::Record("type-param".to_string()),
             items: vec![Value::Record {
@@ -2751,7 +2758,7 @@ mod tests {
         assert!(arena.type_params.is_empty());
 
         let bytes = encode_metadata_with_hashes(&arena).expect("encode");
-        // A non-generic package must not carry the field at all, so old readers
+        // A non-generic pack must not carry the field at all, so old readers
         // and new readers alike see exactly what they saw before this change.
         assert!(
             !String::from_utf8_lossy(&bytes).contains("type-params"),

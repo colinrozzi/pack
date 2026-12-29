@@ -5,14 +5,12 @@ use packr::metadata::{decode_metadata, MetadataError, TypeDesc};
 use packr::runtime::Runtime;
 
 mod common;
-use common::build_package;
+use common::build_pack;
 
 #[test]
 fn test_echo_metadata() {
     let runtime = Runtime::new();
-    let module = runtime
-        .load_module(&build_package("echo"))
-        .expect("load echo");
+    let module = runtime.load_module(&build_pack("echo")).expect("load echo");
     let mut instance = module.instantiate().expect("instantiate echo");
 
     let metadata = instance.types().expect("should have metadata");
@@ -50,7 +48,7 @@ fn test_echo_metadata() {
 fn test_doubler_metadata() {
     let runtime = Runtime::new();
     let module = runtime
-        .load_module(&build_package("doubler"))
+        .load_module(&build_pack("doubler"))
         .expect("load doubler");
     let mut instance = module.instantiate().expect("instantiate doubler");
 

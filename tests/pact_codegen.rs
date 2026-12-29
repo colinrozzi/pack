@@ -9,19 +9,19 @@
 //! generated types and their marshalling are correct.
 
 mod common;
-use common::build_package;
+use common::build_pack;
 
 #[test]
 fn pact_generated_record_variant_enum_compile() {
-    build_package("pact-types");
+    build_pack("pact-types");
 }
 
-/// The `pact!(from "path")` file form: `packages/pact-from-file` sources its Pact
-/// definition from a SHARED file outside the crate (`packages/shared-api.pact`)
+/// The `pact!(from "path")` file form: `packs/pact-from-file` sources its Pact
+/// definition from a SHARED file outside the crate (`packs/shared-api.pact`)
 /// rather than an inline block or a `pact/` dir. If it builds, the macro resolved
 /// the path (relative to `CARGO_MANIFEST_DIR`), read the file, generated the
 /// types.
 #[test]
 fn pact_from_file_path_compiles() {
-    build_package("pact-from-file");
+    build_pack("pact-from-file");
 }

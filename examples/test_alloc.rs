@@ -18,7 +18,8 @@ fn test_direct() -> anyhow::Result<()> {
     use packr::runtime::{RESULT_LEN_OFFSET, RESULT_PTR_OFFSET};
     use wasmtime::*;
 
-    let wasm_path = "/home/colin/work/pack/packages/echo/target/wasm32-unknown-unknown/release/echo_package.wasm";
+    let wasm_path =
+        "/home/colin/work/pack/packs/echo/target/wasm32-unknown-unknown/release/echo_pack.wasm";
     let wasm_bytes = std::fs::read(wasm_path)?;
 
     let engine = Engine::default();
@@ -73,7 +74,8 @@ fn test_direct() -> anyhow::Result<()> {
 }
 
 fn test_pack_runtime() -> anyhow::Result<()> {
-    let wasm_path = "/home/colin/work/pack/packages/echo/target/wasm32-unknown-unknown/release/echo_package.wasm";
+    let wasm_path =
+        "/home/colin/work/pack/packs/echo/target/wasm32-unknown-unknown/release/echo_pack.wasm";
     let wasm_bytes = std::fs::read(wasm_path)?;
 
     let runtime = Runtime::new();
