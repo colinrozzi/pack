@@ -78,10 +78,11 @@ pub use metadata::{
 #[allow(deprecated)]
 pub use metadata::PackageMetadata;
 pub use parser::{
-    parse_pact, parse_pact_dir, parse_pact_dir_with_registry, parse_pact_file, Interface,
-    InterfaceAlias, InterfacePath, InterfaceTypes, Metadata, MetadataValue, PactExport,
-    PactFileError, PactImport, PactInterface, PactUse, ResolvedScope, ResolvedUse, TypeDef,
-    TypeParam, TypeRegistry, World, WorldItem,
+    check_file_names, check_names, parse_pact, parse_pact_dir, parse_pact_dir_with_registry,
+    parse_pact_file, Interface, InterfaceAlias, InterfacePath, InterfaceTypes, Metadata,
+    MetadataValue, NameError, PactExport, PactFileError, PactImport, PactInterface, PactUse,
+    Position, ResolvedScope, ResolvedUse, TypeDef, TypeName, TypeParam, TypeRegistry, World,
+    WorldItem,
 };
 pub use runtime::{
     validate_instance_implements_interface, AsyncCompiledModule, AsyncCtx, AsyncInstance,

@@ -3,14 +3,16 @@
 //! Parses Pact interface definitions.
 //! The module focuses on parsing; types are defined in `crate::types`.
 
+mod check;
 mod pact;
 mod validation;
 mod world;
 
+pub use check::{check_file_names, check_names, NameError};
 pub use pact::{
     parse_pact, parse_pact_dir, parse_pact_dir_with_registry, parse_pact_file, InterfaceAlias,
     InterfaceTypes, Metadata, MetadataValue, PactExport, PactFileError, PactImport, PactInterface,
-    PactUse, ResolvedScope, ResolvedUse, TypeParam, TypeRegistry,
+    PactUse, Position, ResolvedScope, ResolvedUse, TypeName, TypeParam, TypeRegistry,
 };
 
 // The legacy world/interface parser is deprecated - use parse_pact() instead.

@@ -400,6 +400,11 @@ fn size(t: &Tree) -> u64 {
 }
 ```
 
+The build fails if a function here doesn't match its pact, or if nothing implements one
+that the pact exports
+([details](docs/TYPE-SYSTEM.md#where-pact-and-rust-are-compared)). To check a `.pact` file
+by itself, run `pact check FILE`.
+
 In `pack_types!`, a type that refers to itself by name, or two types that refer to
 each other, currently crash the compiler. Use `self` for the first; the second has no
 workaround yet.

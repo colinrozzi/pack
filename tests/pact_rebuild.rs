@@ -5,13 +5,14 @@
 //! in the wasm. Each test makes a pack in which one macro alone reads the
 //! file, builds it, edits only the file, and builds it again.
 
+#[path = "common/source_pack.rs"]
+mod source_pack;
+
 use packr::metadata::{decode_metadata, find_cgrf_metadata};
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use source_pack::SourcePack;
 
 struct Pack {
-    name: &'static str,
-    dir: PathBuf,
+    pack: SourcePack,
     pact: &'static str,
 }
 
@@ -19,74 +20,27 @@ impl Pack {
     /// A pack with `source` as its `src/lib.rs`, reading `pact` (a path in
     /// the pack).
     fn new(name: &'static str, source: &str, pact: &'static str, content: &str) -> Self {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join("pact-rebuild")
-            .join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("src")).expect("create the pack");
-        std::fs::create_dir_all(dir.join(pact).parent().unwrap()).expect("create pact's directory");
-
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let guest = root.join("crates/pack-guest");
-        let manifest = format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-             [lib]\ncrate-type = [\"cdylib\"]\n\n\
-             [dependencies]\npackr-guest = {{ path = {guest:?} }}\n\n\
-             [workspace]\n"
-        );
-        std::fs::write(dir.join("Cargo.toml"), manifest).expect("write Cargo.toml");
-        // The versions the repo uses, which are already downloaded.
-        std::fs::copy(root.join("Cargo.lock"), dir.join("Cargo.lock")).expect("copy Cargo.lock");
-        let source =
-            format!("#![no_std]\nextern crate alloc;\npackr_guest::setup_guest!();\n{source}\n");
-        std::fs::write(dir.join("src/lib.rs"), source).expect("write lib.rs");
-
-        let pack = Pack { name, dir, pact };
+        let pack = Pack {
+            pack: SourcePack::new(name, source),
+            pact,
+        };
         pack.edit(content);
         pack
     }
 
     fn edit(&self, content: &str) {
-        std::fs::write(self.dir.join(self.pact), content).expect("write the .pact file");
-    }
-
-    /// The wasm, or cargo's output if the build fails.
-    fn try_build(&self) -> Result<Vec<u8>, String> {
-        // One for all these tests, so packr-guest is built once.
-        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/fixtures");
-        let output = Command::new("cargo")
-            .args(["build", "--target", "wasm32-unknown-unknown"])
-            .arg("--manifest-path")
-            .arg(self.dir.join("Cargo.toml"))
-            .arg("--target-dir")
-            .arg(&target)
-            .env(
-                "RUSTFLAGS",
-                "-C link-arg=--export-memory -C link-arg=--no-entry",
-            )
-            .output()
-            .expect("run cargo");
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-        }
-        let wasm = target
-            .join("wasm32-unknown-unknown/debug")
-            .join(format!("{}.wasm", self.name.replace('-', "_")));
-        Ok(std::fs::read(wasm).expect("read the wasm"))
+        self.pack.write(self.pact, content);
     }
 
     fn build(&self) -> Vec<u8> {
-        self.try_build()
-            .unwrap_or_else(|e| panic!("{} did not build:\n{e}", self.name))
+        self.pack.build()
     }
 
     /// Build after an edit that takes away what the source uses: the build has
     /// to fail, naming it. One that succeeds never read the edit.
     fn assert_build_misses(&self, what: &str) {
-        match self.try_build() {
-            Ok(_) => panic!("{}: the edited .pact wasn't read", self.name),
-            Err(e) => assert!(e.contains(what), "failed for another reason:\n{e}"),
-        }
+        let e = self.pack.build_error();
+        assert!(e.contains(what), "failed for another reason:\n{e}");
     }
 }
 
@@ -108,7 +62,9 @@ fn wasm_exports(wasm: &[u8]) -> Vec<String> {
 fn pack_types_file() {
     let pack = Pack::new(
         "rebuild-pack-types",
-        r#"packr_guest::pack_types!(file = "actor.pact");"#,
+        r#"packr_guest::pack_types!(file = "actor.pact");
+#[packr_guest::export] fn before() -> alloc::string::String { "".into() }
+#[packr_guest::export] fn after() -> alloc::string::String { "".into() }"#,
         "actor.pact",
         "exports { before: func() -> string }",
     );

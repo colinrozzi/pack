@@ -38,6 +38,8 @@ use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{parse_macro_input, Attribute, Data, DeriveInput, Fields, Meta};
 
+mod shape;
+
 /// Extract the crate path from `#[graph(crate = "...")]` attribute.
 /// Defaults to `packr_abi` if not specified.
 fn get_crate_path(attrs: &[Attribute]) -> proc_macro2::TokenStream {
@@ -127,7 +129,8 @@ pub fn derive_graph_value(input: TokenStream) -> TokenStream {
         }
     };
 
-    expanded.into()
+    let shape = shape::derive_shape(&input, &crate_path);
+    quote! { #expanded #shape }.into()
 }
 
 /// Whether `#[graph(forward_compatible)]` is present. It opts a struct into a

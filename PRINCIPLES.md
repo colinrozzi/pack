@@ -56,6 +56,24 @@ are welcome, in a document marked as ideas.
 
 *Decided 2026-12-25 (#151, #152, #154).*
 
+## A wrong pact fails the build; an unknown one doesn't
+
+If a pack's code can't be what its pact says, the pack doesn't build, and the error shows
+both. If the macros can't tell, because a type is `Value` or its conversions are written by
+hand, they accept it.
+
+**Why:** a pact that its code doesn't follow is a wrong interface with a valid hash: others
+link to it, and it fails at the first call. But an error about correct code would make
+people turn the check off or work around it. This follows "Be permissive by default; lock
+things down only when there's a need" (Colin, 2026-12-27).
+
+**So:** a new check of this kind reports only what is certainly wrong, and has a test of
+correct code that must keep building (`signatures_that_match_build` in
+`tests/signatures.rs`). A new way to define a guest type should say what the type looks
+like (`HasShape` in `packr-abi`), so it is checked too.
+
+*Decided in building, 2026-12-29 (tickets t-2671e4, t-c8810b).*
+
 ## A test that can't run fails
 
 A test whose fixture won't build, or whose tool is missing, fails. It never skips quietly,

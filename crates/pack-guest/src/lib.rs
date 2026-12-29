@@ -38,6 +38,10 @@ pub use packr_guest_macros::{
 /// Guest-side executor for the pending/resume async-ABI (`docs/async-abi.md`).
 pub mod executor;
 
+// What the macros expand to, to check signatures against the pact.
+#[doc(hidden)]
+pub use packr_abi::signature as __signature;
+
 // Re-export useful types from pack-abi
 pub use packr_abi::{
     decode, encode, ConversionError, FromValue, KnownValueType, Rec, Value, ValueType,

@@ -18,6 +18,8 @@ pub struct FuncSig {
     pub name: String,
     pub params: Vec<(String, TypeDesc)>,
     pub results: Vec<TypeDesc>,
+    /// The same signature, for the compiler to compare with the Rust function.
+    pub signature: proc_macro2::TokenStream,
 }
 
 /// An interface-level generic type parameter (e.g. `type s`), embedded so
