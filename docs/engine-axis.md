@@ -99,6 +99,11 @@ trait WasmInstance: Send {
     fn mem_size(&self) -> usize;
     fn mem_grow(&mut self, pages: u64) -> Result<(), EngineError>;
 
+    /// Every global with its value now, exported by the guest or not (added
+    /// 2026-12, ticket t-91f3ba). Neither engine shows the host a global that isn't
+    /// exported, so `compile` adds an export for each: `packr_core::globals`.
+    fn globals(&mut self) -> Result<Vec<Global>, EngineError>;
+
     fn has_export(&self, name: &str) -> bool;
     fn export_names(&self) -> Vec<String>;
 

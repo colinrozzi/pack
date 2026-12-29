@@ -12,6 +12,7 @@
 
 use std::sync::Arc;
 
+use crate::globals::Global;
 use crate::host::HostImports;
 use crate::interceptor::CallInterceptor;
 
@@ -160,6 +161,18 @@ pub trait WasmInstance {
 
     /// Grow guest linear memory by `delta_pages` 64 KiB pages.
     fn grow_memory(&mut self, delta_pages: u64) -> Result<(), EngineError>;
+
+    /// Every global of the guest with its value now, in index order, whether or not the
+    /// guest exports it. It works after a trap too: with [`read_memory`](Self::read_memory),
+    /// it is what a post-mortem needs of a guest that keeps its state in globals, as
+    /// Granite's do. Nothing is kept: each call reads the live instance.
+    ///
+    /// A backend that can't read them says so with an error, which is the default.
+    fn globals(&mut self) -> Result<Vec<Global>, EngineError> {
+        Err(EngineError::Other(
+            "this backend can't read a guest's globals".to_string(),
+        ))
+    }
 
     /// Whether the instance exports `name`.
     fn has_export(&self, name: &str) -> bool;

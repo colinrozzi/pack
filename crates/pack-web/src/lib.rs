@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use js_sys::{Array, Function, Object, Reflect, Uint8Array, WebAssembly};
 use packr_core::backend::{EngineError, Val, WasmEngine, WasmInstance};
+use packr_core::globals::{expose, Exposed, Global, GlobalValue};
 use packr_core::host::HostImports;
 use packr_core::CallInterceptor;
 use wasm_bindgen::{JsCast, JsValue};
@@ -54,8 +55,9 @@ impl WasmEngine for WebEngine {
     type Instance = WebInstance;
 
     async fn compile(&self, bytes: &[u8]) -> Result<WebAssembly::Module, EngineError> {
+        let bytes = expose(bytes);
         let arr = Uint8Array::new_with_length(bytes.len() as u32);
-        arr.copy_from(bytes);
+        arr.copy_from(&bytes);
         let module = JsFuture::from(WebAssembly::compile(&arr))
             .await
             .map_err(|e| jserr("compile", e))?;
@@ -92,16 +94,21 @@ impl WasmEngine for WebEngine {
             .and_then(|m| m.dyn_into::<WebAssembly::Memory>().ok())
             .ok_or(EngineError::NoMemory)?;
 
-        let export_names = Object::keys(&exports)
-            .to_vec()
-            .into_iter()
-            .filter_map(|k| k.as_string())
-            .collect();
+        let mut export_names = Vec::new();
+        let mut globals = Vec::new();
+        for name in Object::keys(&exports).iter().filter_map(|k| k.as_string()) {
+            match Exposed::parse(&name) {
+                Some(global) => globals.push((name, global)),
+                None => export_names.push(name),
+            }
+        }
+        globals.sort_by_key(|(_, global)| global.index);
 
         Ok(WebInstance {
             exports,
             memory,
             export_names,
+            globals,
             interceptor: imports.interceptor().cloned(),
         })
     }
@@ -112,6 +119,8 @@ pub struct WebInstance {
     exports: Object,
     memory: WebAssembly::Memory,
     export_names: Vec<String>,
+    /// The exports that `expose` added, by name, in index order.
+    globals: Vec<(String, Exposed)>,
     interceptor: Option<Arc<dyn CallInterceptor>>,
 }
 
@@ -120,6 +129,30 @@ impl WebInstance {
     /// access because the buffer detaches on `memory.grow`.
     fn mem_view(&self) -> Uint8Array {
         Uint8Array::new(&self.memory.buffer())
+    }
+
+    /// The value of an exported global of wasm type `ty`.
+    fn global_value(&self, export: &str, ty: &str) -> Result<GlobalValue, EngineError> {
+        // JS throws on reading some of the other types, such as a v128.
+        if !matches!(ty, "i32" | "i64" | "f32" | "f64") {
+            return Ok(GlobalValue::Other(ty.to_string()));
+        }
+        let value = Reflect::get(&self.exports, &JsValue::from_str(export))
+            .and_then(|global| Reflect::get(&global, &JsValue::from_str("value")))
+            .map_err(|e| jserr("read a global", e))?;
+        if ty == "i64" {
+            return i64::try_from(value)
+                .map(GlobalValue::I64)
+                .map_err(|e| jserr("an i64 global isn't a BigInt", e));
+        }
+        let number = value
+            .as_f64()
+            .ok_or_else(|| jserr("a global isn't a number", value))?;
+        Ok(match ty {
+            "i32" => GlobalValue::I32(number as i32),
+            "f32" => GlobalValue::F32(number as f32),
+            _ => GlobalValue::F64(number),
+        })
     }
 }
 
@@ -190,6 +223,20 @@ impl WasmInstance for WebInstance {
     fn grow_memory(&mut self, delta_pages: u64) -> Result<(), EngineError> {
         self.memory.grow(delta_pages as u32);
         Ok(())
+    }
+
+    fn globals(&mut self) -> Result<Vec<Global>, EngineError> {
+        self.globals
+            .iter()
+            .map(|(export, global)| {
+                Ok(Global {
+                    index: global.index,
+                    name: global.name.clone(),
+                    mutable: global.mutable,
+                    value: self.global_value(export, &global.ty)?,
+                })
+            })
+            .collect()
     }
 
     fn has_export(&self, name: &str) -> bool {

@@ -17,9 +17,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use packr_core::backend::{EngineError, TrapKind, Val, WasmEngine, WasmInstance};
+use packr_core::globals::{expose, Exposed, Global, GlobalValue};
 use packr_core::host::{dispatch_host_import, HostCallCtx, HostImports};
 use packr_core::CallInterceptor;
-use wasmtime::{Caller, Config, Engine, Instance, Linker, Memory, Module, Store, Trap};
+use wasmtime::{
+    Caller, Config, Engine, Instance, Linker, Memory, Module, Store, Trap, WasmBacktrace,
+};
 
 /// The pending/resume async-ABI driver (model B) — see `docs/async-abi.md`.
 pub mod model_b;
@@ -34,7 +37,7 @@ pub(crate) const NO_EPOCH_DEADLINE: u64 = u64::MAX / 2;
 pub(crate) fn call_error(name: &str, e: &wasmtime::Error) -> EngineError {
     EngineError::Call {
         name: name.to_string(),
-        reason: e.to_string(),
+        reason: reason(e),
         trap: e.downcast_ref::<Trap>().map(|trap| match trap {
             Trap::UnreachableCodeReached => TrapKind::Unreachable,
             Trap::Interrupt => TrapKind::Deadline,
@@ -44,6 +47,44 @@ pub(crate) fn call_error(name: &str, e: &wasmtime::Error) -> EngineError {
             other => TrapKind::Other(other.to_string()),
         }),
     }
+}
+
+/// What `wasmtime` says went wrong, with the offsets in its backtrace those of the wasm
+/// the host gave. What runs is a little longer: see [`expose`].
+pub(crate) fn reason(e: &wasmtime::Error) -> String {
+    let text = e.to_string();
+    let frames = e.downcast_ref::<WasmBacktrace>().map(|b| b.frames());
+    let frames = frames.unwrap_or_default();
+    // A store runs one module, so every frame is in it.
+    let shift = frames
+        .first()
+        .and_then(|frame| {
+            let mut exports = frame.module().exports();
+            exports.find_map(|export| Exposed::parse(export.name()))
+        })
+        .map_or(0, |global| global.shift);
+    if shift == 0 {
+        return text;
+    }
+
+    // One pass over the text: a stack overflow has hundreds of thousands of frames.
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    for (i, frame) in frames.iter().enumerate() {
+        let Some(offset) = frame.module_offset() else {
+            continue;
+        };
+        // As `WasmBacktrace` prints a frame.
+        let line = |offset: usize| format!("  {i:>3}: {offset:#6x} - ");
+        let printed = line(offset);
+        let Some(at) = rest.find(&printed) else {
+            break;
+        };
+        out.push_str(&rest[..at]);
+        out.push_str(&line(offset.saturating_sub(shift)));
+        rest = &rest[at + printed.len()..];
+    }
+    out + rest
 }
 
 /// The native wasm engine, backed by `wasmtime` with async + epoch support.
@@ -88,7 +129,8 @@ impl WasmEngine for WasmtimeEngine {
     type Instance = WasmtimeInstance;
 
     async fn compile(&self, bytes: &[u8]) -> Result<Module, EngineError> {
-        Module::new(&self.engine, bytes).map_err(|e| EngineError::Compile(e.to_string()))
+        let wasm = wat::parse_bytes(bytes).map_err(|e| EngineError::Compile(e.to_string()))?;
+        Module::new(&self.engine, expose(&wasm)).map_err(|e| EngineError::Compile(e.to_string()))
     }
 
     async fn instantiate(
@@ -110,7 +152,7 @@ impl WasmEngine for WasmtimeEngine {
         let instance = linker
             .instantiate_async(&mut store, module)
             .await
-            .map_err(|e| EngineError::Instantiate(e.to_string()))?;
+            .map_err(|e| EngineError::Instantiate(reason(&e)))?;
 
         // Static-data init: PIC/self-contained modules use a start function
         // (run by wasmtime during instantiation); legacy modules may export
@@ -119,15 +161,18 @@ impl WasmEngine for WasmtimeEngine {
             ctors
                 .call_async(&mut store, ())
                 .await
-                .map_err(|e| EngineError::Instantiate(e.to_string()))?;
+                .map_err(|e| EngineError::Instantiate(reason(&e)))?;
         }
 
-        // Cache export names now (enumerating later needs `&mut store`, but the
-        // trait's `has_export`/`export_names` take `&self`).
-        let exports: Vec<String> = instance
-            .exports(&mut store)
-            .map(|e| e.name().to_string())
-            .collect();
+        // The guest's own exports, and the ones `expose` added to read its globals.
+        let mut exports = Vec::new();
+        let mut globals = Vec::new();
+        for name in module.exports().map(|export| export.name()) {
+            match Exposed::parse(name) {
+                Some(global) => globals.push((name.to_string(), global)),
+                None => exports.push(name.to_string()),
+            }
+        }
 
         let memory = instance.get_memory(&mut store, "memory");
 
@@ -136,6 +181,7 @@ impl WasmEngine for WasmtimeEngine {
             instance,
             memory,
             exports,
+            globals,
             interceptor,
         })
     }
@@ -151,6 +197,8 @@ pub struct WasmtimeInstance {
     /// exported memory (not yet supported by the execution-cluster path).
     memory: Option<Memory>,
     exports: Vec<String>,
+    /// The exports that `expose` added, by name, in index order.
+    globals: Vec<(String, Exposed)>,
 }
 
 impl WasmtimeInstance {
@@ -221,6 +269,29 @@ impl WasmInstance for WasmtimeInstance {
         mem.grow(&mut self.store, delta_pages)
             .map(|_| ())
             .map_err(|e| EngineError::Other(e.to_string()))
+    }
+
+    fn globals(&mut self) -> Result<Vec<Global>, EngineError> {
+        let mut out = Vec::with_capacity(self.globals.len());
+        for (export, exposed) in &self.globals {
+            let global = self
+                .instance
+                .get_global(&mut self.store, export)
+                .ok_or_else(|| EngineError::ExportNotFound(export.clone()))?;
+            out.push(Global {
+                index: exposed.index,
+                name: exposed.name.clone(),
+                mutable: exposed.mutable,
+                value: match global.get(&mut self.store) {
+                    wasmtime::Val::I32(x) => GlobalValue::I32(x),
+                    wasmtime::Val::I64(x) => GlobalValue::I64(x),
+                    wasmtime::Val::F32(bits) => GlobalValue::F32(f32::from_bits(bits)),
+                    wasmtime::Val::F64(bits) => GlobalValue::F64(f64::from_bits(bits)),
+                    _ => GlobalValue::Other(exposed.ty.clone()),
+                },
+            });
+        }
+        Ok(out)
     }
 
     fn has_export(&self, name: &str) -> bool {
@@ -390,7 +461,7 @@ impl HostCallCtx for WasmtimeHostCtx<'_, '_> {
             &mut results,
         )
         .await
-        .map_err(|e| EngineError::Other(e.to_string()))?;
+        .map_err(|e| EngineError::Other(reason(&e)))?;
         match results[0] {
             wasmtime::Val::I32(p) if p != 0 => Ok(p as usize),
             _ => Err(EngineError::AllocFailed(size)),
@@ -412,7 +483,7 @@ impl HostCallCtx for WasmtimeHostCtx<'_, '_> {
                 &mut [],
             )
             .await
-            .map_err(|e| EngineError::Other(e.to_string()))?;
+            .map_err(|e| EngineError::Other(reason(&e)))?;
         }
         Ok(())
     }
