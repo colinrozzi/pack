@@ -41,6 +41,12 @@
 //! the CONSUMER's memory and the PROVIDER's memory (any two of the N memories),
 //! so it never needs to know the pact's high-level types.
 //!
+//! # Which import goes where
+//!
+//! [`compose`] wires exactly the links it is given. [`compose_auto`] first completes
+//! them with [`auto_link`]: an import that exactly one other component exports is
+//! linked to it. `packr compose` does the same.
+//!
 //! # Hash-checking
 //!
 //! The design says a link is valid iff the consumer's import interface and the
@@ -55,7 +61,7 @@
 //! transform.
 
 use anyhow::{anyhow, Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use walrus::ir::{
     BinaryOp, Binop, Call, Const, IfElse, Instr, InstrSeqType, LoadKind, LocalGet, LocalSet,
     LocalTee, MemArg, MemoryCopy, Select, Store, StoreKind, UnaryOp, Unop, Value as IrValue,
@@ -430,6 +436,189 @@ fn reconcile_generic_link(
     Some(Ok(()))
 }
 
+/// Compose, linking matching imports: [`compose`] with the links [`auto_link`]
+/// completes `links` with.
+pub fn compose_auto(components: Vec<Component>, links: &[GraphLink]) -> Result<Vec<u8>> {
+    let links = auto_link(&components, links)?;
+    compose(components, &links)
+}
+
+/// What a component imports and exports, as far as linking needs to know.
+struct Surface {
+    /// Its wasm function imports, `(module, name)`.
+    imports: Vec<(String, String)>,
+    /// The functions its pact imports, `(interface, name)`: also ones the wasm
+    /// doesn't import, because nothing calls them.
+    pact_imports: Vec<(String, String)>,
+    /// The names of its wasm function exports.
+    exports: HashSet<String>,
+    /// The functions its pact exports, `(interface, name)`.
+    pact_exports: HashSet<(String, String)>,
+}
+
+impl Surface {
+    fn read(wasm: &[u8]) -> Result<Self> {
+        let module = Module::from_buffer(wasm)?;
+        let (mut pact_imports, mut pact_exports) = (Vec::new(), Vec::new());
+        if let Some(bytes) = crate::metadata::find_cgrf_metadata(wasm)? {
+            let arena = crate::metadata::decode_metadata_with_hashes(&bytes)
+                .map_err(|e| anyhow!("decoding its metadata: {e}"))?
+                .arena;
+            pact_imports = arena.imports();
+            pact_exports = arena.exports();
+        }
+        Ok(Surface {
+            imports: func_imports(&module),
+            pact_imports: pact_imports
+                .into_iter()
+                .map(|f| (f.interface, f.name))
+                .collect(),
+            exports: module
+                .exports
+                .iter()
+                .filter(|e| matches!(e.item, ExportItem::Function(_)))
+                .map(|e| e.name.clone())
+                .collect(),
+            pact_exports: pact_exports
+                .into_iter()
+                .map(|f| (f.interface, f.name))
+                .collect(),
+        })
+    }
+
+    /// The export that is `interface`'s function `name`, if there is one: the one
+    /// named `interface.name`, or one named just `name` (a Rust `#[export]`) when
+    /// the pact says it belongs to `interface`. A bare name alone says nothing
+    /// about the interface, so it never matches.
+    fn export_for(&self, interface: &str, name: &str) -> Option<String> {
+        let qualified = format!("{interface}.{name}");
+        if self.exports.contains(&qualified) {
+            return Some(qualified);
+        }
+        let declared = (interface.to_string(), name.to_string());
+        (self.pact_exports.contains(&declared) && self.exports.contains(name))
+            .then(|| name.to_string())
+    }
+}
+
+/// Complete `links`: every import they don't name, and that exactly one other
+/// component exports (same interface, same function name), is linked to it.
+///
+/// `links` come back first, unchanged. An import no other component exports gets no
+/// link and stays an import, for the host. One that several export is an error
+/// naming them: link it explicitly. A component is never linked to itself, so one
+/// that wraps an interface can import what it exports.
+///
+/// A function only the pact imports (nothing calls it, so the compiler dropped the
+/// wasm import) is linked too: there is nothing to wire, but the composite's pact
+/// must not ask the host for its interface.
+pub fn auto_link(components: &[Component], links: &[GraphLink]) -> Result<Vec<GraphLink>> {
+    let surfaces = components
+        .iter()
+        .map(|c| Surface::read(&c.wasm).with_context(|| format!("reading component `{}`", c.name)))
+        .collect::<Result<Vec<_>>>()?;
+
+    let mut all = links.to_vec();
+    let mut ambiguous = Vec::new();
+    for (i, (consumer, surface)) in components.iter().zip(&surfaces).enumerate() {
+        // The imports already looked at, or linked explicitly.
+        let mut settled: HashSet<(&str, &str)> = links
+            .iter()
+            .filter(|l| l.consumer == consumer.name)
+            .map(|l| (l.import_module.as_str(), l.import_name.as_str()))
+            .collect();
+        let in_wasm = surface.imports.iter().map(|import| (import, true));
+        let in_pact = surface.pact_imports.iter().map(|import| (import, false));
+        for ((module, name), in_wasm) in in_wasm.chain(in_pact) {
+            if !settled.insert((module, name)) {
+                continue;
+            }
+            let providers: Vec<(&str, String)> = components
+                .iter()
+                .zip(&surfaces)
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .filter_map(|(_, (c, s))| Some((c.name.as_str(), s.export_for(module, name)?)))
+                .collect();
+            match &providers[..] {
+                [] => {}
+                [(provider, export)] => all.push(GraphLink {
+                    consumer: consumer.name.clone(),
+                    import_module: module.clone(),
+                    import_name: name.clone(),
+                    provider: provider.to_string(),
+                    export_name: export.clone(),
+                }),
+                several if in_wasm => {
+                    let names: Vec<String> =
+                        several.iter().map(|(p, _)| format!("`{p}`")).collect();
+                    ambiguous.push(format!(
+                        "`{}` imports `{module}.{name}`, which {} export",
+                        consumer.name,
+                        names.join(" and ")
+                    ));
+                }
+                // Nothing would be wired, so there is nothing to choose.
+                _ => {}
+            }
+        }
+    }
+    if !ambiguous.is_empty() {
+        return Err(anyhow!(
+            "ambiguous import(s), add an explicit link for each: {}",
+            ambiguous.join("; ")
+        ));
+    }
+    Ok(all)
+}
+
+/// Check that each link names an import its consumer declares, in its wasm or in
+/// its pact, and that no import has two links. After the merge a declared import may
+/// be gone, because nothing calls it, so a wrong name has to be caught here.
+fn check_linked_imports(components: &[Component], links: &[GraphLink]) -> Result<()> {
+    let mut seen = HashSet::new();
+    for c in components {
+        let linked: Vec<&GraphLink> = links.iter().filter(|l| l.consumer == c.name).collect();
+        if linked.is_empty() {
+            continue;
+        }
+        let reading = || format!("reading component `{}`", c.name);
+        let imports = component_func_imports(&c.wasm).with_context(reading)?;
+        for l in linked {
+            let import = (l.import_module.clone(), l.import_name.clone());
+            // The pact is read only when the wasm doesn't have it: linking by name
+            // works without metadata.
+            let declared = imports.contains(&import)
+                || Surface::read(&c.wasm)
+                    .with_context(reading)?
+                    .pact_imports
+                    .contains(&import);
+            if !declared {
+                return Err(anyhow!(
+                    "no import `{}.{}` found for consumer `{}`",
+                    l.import_module,
+                    l.import_name,
+                    l.consumer
+                ));
+            }
+            if !seen.insert((&l.consumer, import)) {
+                return Err(anyhow!(
+                    "two links for the import `{}.{}` of consumer `{}`",
+                    l.import_module,
+                    l.import_name,
+                    l.consumer
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Compose N components into one multi-memory composite wasm, wired by exactly the
+/// `links` given. [`compose_auto`] also links the imports that match.
+///
+/// An import no link names stays an import of the composite, for the host. A link
+/// for an import nothing calls wires nothing, and is fine.
 pub fn compose(components: Vec<Component>, links: &[GraphLink]) -> Result<Vec<u8>> {
     // Exactly one entry.
     let entry_count = components.iter().filter(|c| c.entry).count();
@@ -460,6 +649,7 @@ pub fn compose(components: Vec<Component>, links: &[GraphLink]) -> Result<Vec<u8
             return Err(anyhow!("link references unknown provider `{}`", l.provider));
         }
     }
+    check_linked_imports(&components, links)?;
 
     // Safety net: reject a link whose two sides disagree on the interface's
     // Merkle hash before we wire it (a mismatch would otherwise silently marshal
@@ -1064,17 +1254,13 @@ fn shim_and_rewire(
         })?;
 
         // The consumer's own import (moved before the merge, so no other
-        // component's import of the same function is found here).
-        let import_func = find_func_import(&module, &link.linked_module(), &link.import_name)
-            .ok_or_else(|| {
-                anyhow!(
-                    "no import `{}.{}` found for consumer `{}` (already wired, or the \
-                     consumer does not declare it)",
-                    link.import_module,
-                    link.import_name,
-                    link.consumer
-                )
-            })?;
+        // component's import of the same function is found here). The merge drops an
+        // import nothing calls; then there is nothing to wire. (That the consumer
+        // declares it was checked before the merge, by check_linked_imports.)
+        let Some(import_func) = find_func_import(&module, &link.linked_module(), &link.import_name)
+        else {
+            continue;
+        };
 
         let params = ShimParams {
             consumer_mem: consumer.memory,
@@ -1144,15 +1330,18 @@ fn resolve_component(module: &Module, name: &str, is_entry: bool) -> Result<Reso
 /// order. Used pre-merge to identify residual host imports (those a link does
 /// not satisfy) that need memory-bridging.
 fn component_func_imports(component_wasm: &[u8]) -> Result<Vec<(String, String)>> {
-    let module = Module::from_buffer(component_wasm)?;
-    Ok(module
+    Ok(func_imports(&Module::from_buffer(component_wasm)?))
+}
+
+fn func_imports(module: &Module) -> Vec<(String, String)> {
+    module
         .imports
         .iter()
         .filter_map(|imp| match imp.kind {
             ImportKind::Function(_) => Some((imp.module.clone(), imp.name.clone())),
             _ => None,
         })
-        .collect())
+        .collect()
 }
 
 /// Find an imported function by `(module, name)`.

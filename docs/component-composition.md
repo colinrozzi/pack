@@ -47,6 +47,14 @@ Composition is an **opt-in** build step, only when combining packs.
   Merkle interface hashing (a link is valid iff the interface hashes match). This
   is `packr link`'s good idea (typed, hash-checked wiring) kept; only its wrong
   mechanism (binary fusion) is dropped.
+- **Auto-link** — a link nobody wrote. An import that exactly one other component
+  exports (same interface, same function) is linked to it. Several: an error naming
+  them, for an explicit link to settle. None: a residual host import. An explicit
+  link always wins, and a component is never linked to itself, so one that wraps an
+  interface can import what it exports. `packr compose` and `compose_auto` do this;
+  `auto_link = false` in a manifest, and the library's `compose`, wire only the
+  links written down. An export counts as `interface.name`, or as a bare `name` whose
+  pact puts it in that interface. A link for an import nothing calls wires nothing.
 - **Composite** — {components} + {links} + residual host imports (provided at
   instantiate) + the composite's exports.
 

@@ -289,9 +289,28 @@ exports:
 
 ### Compose them
 
-A manifest names the components and links each import to the export that satisfies
-it. Wasm paths are relative to the manifest. One component is the entry, whose
-exports become the composite's.
+The first file is the entry, whose exports become the composite's:
+
+<!-- run -->
+```sh
+packr compose -o composite.wasm \
+  app/target/wasm32-unknown-unknown/release/app.wasm \
+  math/target/wasm32-unknown-unknown/release/math.wasm
+```
+
+`composite.wasm` is one module. Each component keeps its own memory inside it. An
+import that exactly one other component exports (the same interface and function) is
+linked to it. If several export it, `packr compose` stops and names them, and if none
+does, it stays an import, for the host to provide. A link is refused if the two sides'
+interface hashes differ. For a
+[Theater](https://github.com/colinrozzi/theater) actor,
+`packr verify --host-only composite.wasm` checks that only Theater's host functions
+are left.
+
+To choose between several providers, or link an import to an export of another name,
+write a manifest with a `[[link]]` for that import. The other imports are still linked
+by themselves, unless the manifest starts with `auto_link = false`. Wasm paths are
+relative to the manifest:
 
 <!-- file: compose.toml -->
 ```toml
@@ -316,12 +335,8 @@ export = "double"
 packr compose compose.toml -o composite.wasm
 ```
 
-`composite.wasm` is one module. Each component keeps its own memory inside it. A
-link is refused if the two sides' interface hashes differ, and an import that no
-link names stays an import, for the host to provide. For a
-[Theater](https://github.com/colinrozzi/theater) actor,
-`packr verify --host-only composite.wasm` checks that only Theater's host functions
-are left.
+As a library, `packr::compose::compose_auto` does the same, and
+`packr::compose::compose` wires only the links it is given.
 
 ### Run it from a host
 
