@@ -41,6 +41,7 @@
   break a build that hid a mistake**; the error shows both signatures. Types that nothing
   is known about, such as `Value` or one with hand-written conversions, are accepted: see
   [Where Pact and Rust are compared](docs/TYPE-SYSTEM.md#where-pact-and-rust-are-compared).
+  Guests now need Rust 1.83 or later.
 - `PactInterface`, `PactUse` and `InterfaceAlias` have new public fields, for where names
   are in the source. Code that builds them with a struct literal has to change.
 
