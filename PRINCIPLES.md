@@ -79,8 +79,8 @@ hand, they accept it.
 
 **Why:** a pact that its code doesn't follow is a wrong interface with a valid hash: others
 link to it, and it fails at the first call. But an error about correct code would make
-people turn the check off or work around it. This follows "Be permissive by default; lock
-things down only when there's a need" (Colin, 2026-12-27).
+people turn the check off or work around it. This follows "generally, I am
+open to being more permissive until we need to lock down" (Colin, 2026-12-27).
 
 **So:** a new check of this kind reports only what is certainly wrong, and has a test of
 correct code that must keep building (`signatures_that_match_build` in
