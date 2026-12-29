@@ -27,6 +27,21 @@ name: a Cargo or nix package, or the `package` in a Pact path (`namespace:packag
 
 *Colin, 2026-12-28.*
 
+## Compose links what has one answer
+
+`packr compose` links an import by itself when exactly one other component exports it. When
+several do, it stops and names them. An explicit link always wins.
+
+**Why:** both users of compose, ntwk and wisp, had written code to generate these links,
+because every function needed its own. But a guess between two providers would be a wrong
+composite that looks right.
+
+**So:** compose never picks by order, or by a bare function name that no pact puts in the
+interface. What it can't settle is an error that says what to write, or, when nothing
+exports it, an import left for the host.
+
+*Decided in building, ticket t-760c94, 2026-12-29.*
+
 ## A small type system
 
 Pact's types describe the data that crosses the boundary between wasm guests: data types,

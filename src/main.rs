@@ -4,10 +4,10 @@
 //!   packr inspect <wasm>       - Display a pack's metadata
 
 use clap::{Parser, Subcommand};
-use packr::compose::{compose, Component, GraphLink};
+use packr::compose::{auto_link, compose, Component, GraphLink};
 use packr::{decode_metadata_with_hashes, Arena, Function, Param, Type};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(name = "packr", version)]
@@ -33,11 +33,17 @@ enum Commands {
         json: bool,
     },
 
-    /// Compose N components + a link graph into one multi-memory composite wasm
+    /// Compose packs into one multi-memory composite wasm
+    ///
+    /// An import that exactly one other component exports is linked to it. One that
+    /// several export is an error, until a manifest's [[link]] says which. The rest
+    /// stay imports, for the host.
     Compose {
-        /// Path to the compose manifest (TOML). Each component's `wasm` path in the
-        /// manifest is resolved relative to THIS file's directory, not the cwd.
-        manifest: PathBuf,
+        /// The components' wasm files, the entry first; or one compose manifest
+        /// (TOML), to name the components and write links. A manifest's `wasm` paths
+        /// are resolved relative to THAT file's directory, not the cwd.
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
 
         /// Output path for the composite wasm
         #[arg(long, short = 'o')]
@@ -61,10 +67,18 @@ enum Commands {
 /// The compose manifest: `[[component]]` entries + `[[link]]` entries.
 #[derive(Debug, Deserialize)]
 struct ComposeManifest {
+    /// Link the imports no `[[link]]` names and exactly one other component exports.
+    /// `false` wires only the links written down.
+    #[serde(default = "yes")]
+    auto_link: bool,
     #[serde(default, rename = "component")]
     components: Vec<ManifestComponent>,
     #[serde(default, rename = "link")]
     links: Vec<ManifestLink>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,7 +111,7 @@ fn main() -> anyhow::Result<()> {
             hashes,
             json,
         } => inspect_command(&wasm_file, hashes, json),
-        Commands::Compose { manifest, output } => compose_command(&manifest, &output),
+        Commands::Compose { inputs, output } => compose_command(&inputs, &output),
         Commands::Verify {
             wasm_file,
             host_only,
@@ -137,14 +151,88 @@ fn verify_command(wasm_file: &PathBuf, host_only: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `packr compose <manifest> -o <out>`: parse the manifest, read each
-/// component's wasm (relative to the manifest), compose, and write the composite.
-fn compose_command(manifest_path: &PathBuf, output: &PathBuf) -> anyhow::Result<()> {
-    let text = std::fs::read_to_string(manifest_path).map_err(|e| {
-        anyhow::anyhow!("Failed to read manifest {}: {}", manifest_path.display(), e)
+/// `packr compose -o <out> <entry.wasm> <wasm>...`, or `packr compose -o <out>
+/// <manifest>`: compose, and write the composite. A single input that isn't wasm is a
+/// manifest.
+fn compose_command(inputs: &[PathBuf], output: &Path) -> anyhow::Result<()> {
+    let mut files = Vec::with_capacity(inputs.len());
+    for path in inputs {
+        let bytes = std::fs::read(path)
+            .map_err(|e| anyhow::anyhow!("Failed to read {}: {}", path.display(), e))?;
+        files.push((path.as_path(), bytes));
+    }
+    let is_wasm = |bytes: &[u8]| bytes.starts_with(b"\0asm");
+    let (components, mut links, auto) = match &files[..] {
+        [(path, bytes)] if !is_wasm(bytes) => read_manifest(path, bytes)?,
+        _ => {
+            if let Some((path, _)) = files.iter().find(|(_, bytes)| !is_wasm(bytes)) {
+                anyhow::bail!(
+                    "{} is not a wasm file (a manifest has to be the only input)",
+                    path.display()
+                );
+            }
+            (components_of_files(files), Vec::new(), true)
+        }
+    };
+
+    let failed = |e| anyhow::anyhow!("Composition failed: {:#}", e);
+    if auto {
+        links = auto_link(&components, &links).map_err(failed)?;
+    }
+    let count = components.len();
+    let composite = compose(components, &links).map_err(failed)?;
+
+    std::fs::write(output, &composite)
+        .map_err(|e| anyhow::anyhow!("Failed to write {}: {}", output.display(), e))?;
+
+    println!(
+        "Composed {} component(s), {} link(s) -> {}",
+        count,
+        links.len(),
+        output.display()
+    );
+    for l in &links {
+        println!(
+            "  {}: {}.{} <- {}",
+            l.consumer, l.import_module, l.import_name, l.provider
+        );
+    }
+    Ok(())
+}
+
+/// A component for each wasm file, the first the entry, named by its file name. A
+/// name already taken gets a number.
+fn components_of_files(files: Vec<(&Path, Vec<u8>)>) -> Vec<Component> {
+    let mut components: Vec<Component> = Vec::with_capacity(files.len());
+    for (path, wasm) in files {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let name = std::iter::once(stem.to_string())
+            .chain((2..).map(|n| format!("{stem}-{n}")))
+            .find(|name| components.iter().all(|c| c.name != *name))
+            .expect("a free name");
+        components.push(Component {
+            name,
+            wasm,
+            entry: components.is_empty(),
+        });
+    }
+    components
+}
+
+/// A manifest's components (their wasm read, relative to the manifest), its links,
+/// and whether to link the matching imports it doesn't name.
+fn read_manifest(
+    manifest_path: &Path,
+    bytes: &[u8],
+) -> anyhow::Result<(Vec<Component>, Vec<GraphLink>, bool)> {
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        anyhow::anyhow!(
+            "{} is neither a wasm file nor a manifest",
+            manifest_path.display()
+        )
     })?;
     let manifest: ComposeManifest =
-        toml::from_str(&text).map_err(|e| anyhow::anyhow!("Failed to parse manifest: {}", e))?;
+        toml::from_str(text).map_err(|e| anyhow::anyhow!("Failed to parse manifest: {}", e))?;
 
     // Component wasm paths are relative to the manifest's directory.
     let base = manifest_path
@@ -186,19 +274,7 @@ fn compose_command(manifest_path: &PathBuf, output: &PathBuf) -> anyhow::Result<
         });
     }
 
-    let composite =
-        compose(components, &links).map_err(|e| anyhow::anyhow!("Composition failed: {:#}", e))?;
-
-    std::fs::write(output, &composite)
-        .map_err(|e| anyhow::anyhow!("Failed to write {}: {}", output.display(), e))?;
-
-    println!(
-        "Composed {} component(s), {} link(s) -> {}",
-        manifest.components.len(),
-        manifest.links.len(),
-        output.display()
-    );
-    Ok(())
+    Ok((components, links, manifest.auto_link))
 }
 
 fn inspect_command(wasm_file: &PathBuf, show_hashes: bool, json: bool) -> anyhow::Result<()> {

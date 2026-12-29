@@ -245,7 +245,9 @@ same internal link graph, so v1 is not throwaway.
 
 - **Auto-matching** — connect any import to any export with an equal interface
   hash, with explicit links only to disambiguate. Deferred by choice; the format
-  reserves room for it.
+  reserves room for it. *(Since done in `packr compose`, matching by interface and
+  function name and then checking the hash: see
+  [component-composition.md](../component-composition.md).)*
 - **Runtime backend** — the *same* interface/hash model, but theater *routes* A's
   calls to a live actor B instead of fusing B in. One spec, two backends (fuse vs.
   route). theater-dev's turf; worth designing the interface layer so both fit.

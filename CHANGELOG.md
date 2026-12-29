@@ -2,8 +2,23 @@
 
 ## Unreleased
 
+### Added
+
+- **`packr compose` links matching imports by itself.** `packr compose -o out.wasm
+  entry.wasm a.wasm b.wasm` works with no manifest: an import that exactly one other
+  component exports is linked to it, one that several export is an error naming
+  them, and the rest stay imports for the host. In the library,
+  `compose::compose_auto` composes like this, and `compose::auto_link` returns the
+  links it would use. `compose::compose` still wires exactly the links it is given.
+
 ### Changed
 
+- **A compose manifest needs a `[[link]]` only to override.** The imports it doesn't
+  link are now linked as above, where they used to stay imports of the composite. For
+  only the links written down, put `auto_link = false` at the top.
+- **`compose`: a link for an import nothing calls is no longer an error.** There is
+  nothing to wire, but the interface still leaves the composite's pact. A link for an
+  import the consumer doesn't declare is still refused.
 - **What packr builds is called a pack**, no longer a "package", in the API, error
   messages, CLI help and docs. Existing code builds unchanged, and packs that are
   already built still load.
