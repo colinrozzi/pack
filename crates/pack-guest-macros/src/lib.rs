@@ -84,7 +84,8 @@ impl Parse for ExportArgs {
 ///
 /// **Typed mode** (with `pact` attribute and typed parameters): The macro automatically
 /// extracts typed parameters from the input and wraps the result. Parameters must
-/// implement `TryFrom<Value>` and return type must implement `Into<Value>`.
+/// implement `FromValue`, which every type with `TryFrom<Value, Error = ConversionError>`
+/// does, as do `Option` and `Result`. The return type must implement `Into<Value>`.
 ///
 /// **State mode** (with `state` attribute): For Theater actors, the macro handles
 /// state extraction and wrapping automatically. The first parameter is the state type,
@@ -287,13 +288,13 @@ pub fn export(attr: TokenStream, item: TokenStream) -> TokenStream {
                 // For single param, unwrap from tuple if needed
                 let #name: #ty = match params_value {
                     packr_guest::Value::Tuple(mut items) if items.len() == 1 => {
-                        match items.remove(0).try_into() {
+                        match packr_guest::FromValue::from_value(items.remove(0)) {
                             Ok(v) => v,
                             Err(_) => return Err("failed to convert parameter"),
                         }
                     },
                     other => {
-                        match other.try_into() {
+                        match packr_guest::FromValue::from_value(other) {
                             Ok(v) => v,
                             Err(_) => return Err("failed to convert parameter"),
                         }
@@ -309,7 +310,7 @@ pub fn export(attr: TokenStream, item: TokenStream) -> TokenStream {
                 .map(|((name, ty), idx)| {
                     quote! {
                         let #name: #ty = match param_items.get(#idx).cloned() {
-                            Some(v) => match v.try_into() {
+                            Some(v) => match packr_guest::FromValue::from_value(v) {
                                 Ok(converted) => converted,
                                 Err(_) => return Err("failed to convert parameter"),
                             },
@@ -346,7 +347,7 @@ pub fn export(attr: TokenStream, item: TokenStream) -> TokenStream {
             };
 
             // Extract state from Value
-            let #state_name: #state_type = match state_opt.try_into() {
+            let #state_name: #state_type = match packr_guest::FromValue::from_value(state_opt) {
                 Ok(v) => v,
                 Err(_) => return Err("failed to convert state"),
             };
@@ -416,19 +417,19 @@ pub fn export(attr: TokenStream, item: TokenStream) -> TokenStream {
     } else if param_names.len() == 1 {
         // Single typed parameter. Theater always wraps inputs in a Tuple, so
         // a 1-param function receives Tuple([arg]) — unwrap before converting.
-        // Fall back to a direct try_into() for callers that pass the value
+        // Fall back to converting the value itself for callers that pass it
         // unwrapped.
         let param_name = &param_names[0];
         let param_type = &param_types[0];
         quote! {
             let #param_name: #param_type = match value {
                 packr_guest::Value::Tuple(mut items) if items.len() == 1 => {
-                    match items.remove(0).try_into() {
+                    match packr_guest::FromValue::from_value(items.remove(0)) {
                         Ok(v) => v,
                         Err(_) => return Err("failed to convert parameter"),
                     }
                 }
-                other => match other.try_into() {
+                other => match packr_guest::FromValue::from_value(other) {
                     Ok(v) => v,
                     Err(_) => return Err("failed to convert parameter"),
                 },
@@ -449,7 +450,7 @@ pub fn export(attr: TokenStream, item: TokenStream) -> TokenStream {
             .map(|((name, ty), idx)| {
                 quote! {
                     let #name: #ty = match items.get(#idx).cloned() {
-                        Some(v) => match v.try_into() {
+                        Some(v) => match packr_guest::FromValue::from_value(v) {
                             Ok(converted) => converted,
                             Err(_) => return Err("failed to convert parameter"),
                         },
