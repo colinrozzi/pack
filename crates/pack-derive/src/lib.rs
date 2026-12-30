@@ -160,7 +160,7 @@ fn has_forward_compatible(attrs: &[Attribute]) -> bool {
 /// generic types (e.g. `struct Pair<A, B>`). A parameter `A` must be able to
 /// round-trip through `Value` and describe itself, so we require:
 ///   - `A: Into<Value>`                             (for `From<T> for Value`)
-///   - `A: TryFrom<Value, Error = ConversionError>` (for `TryFrom<Value> for T`)
+///   - `A: FromValue`                               (for `TryFrom<Value> for T`)
 ///   - `A: KnownValueType`                          (for tuple/enum `KnownValueType`)
 ///
 /// These are exactly the bounds packr's blanket container impls require of an
@@ -185,7 +185,7 @@ fn augmented_generics(generics: &syn::Generics, krate: &proc_macro2::TokenStream
             .predicates
             .push(syn::parse_quote!(#ident: ::core::convert::Into<#krate::Value>));
         where_clause.predicates.push(syn::parse_quote!(
-            #ident: #krate::__private::TryFrom<#krate::Value, Error = #krate::ConversionError>
+            #ident: #krate::FromValue
         ));
         where_clause
             .predicates

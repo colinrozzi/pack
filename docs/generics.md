@@ -64,7 +64,7 @@ struct Pair<A, B> {
 ```
 
 The derive injects the bounds each parameter needs to round-trip through the
-ABI (`A: Into<Value> + TryFrom<Value, Error = ConversionError> + KnownValueType`),
+ABI (`A: Into<Value> + FromValue + KnownValueType`),
 so a generic type Just Works. packr ships the *machinery*, not a data-structure
 library: you write your own `OrSet<T>`, `Either<T, E>`, etc. and derive
 `GraphValue` on them.

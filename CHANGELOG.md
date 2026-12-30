@@ -57,6 +57,12 @@
 
 ### Fixed
 
+- **An `#[export]` parameter can be an `Option` or a `Result`**, also as the state of
+  `state = "..."`. It didn't compile: parameters are now decoded with `FromValue`, as
+  the results of imports already were. `Option` and `Result` also decode inside a list,
+  set, map, tuple or array, and as the argument of a generic `GraphValue` type. A
+  parameter type with a hand-written `TryFrom<Value>` now needs `ConversionError` as its
+  error, as it already did everywhere else.
 - **`pact check` and `pact check-dir` report names that aren't defined**, as
   `FILE:LINE:COLUMN: unknown type`, and exit with an error. `pact check` used to say
   "parsed successfully". They also report a wrong number of type arguments and a `use` or

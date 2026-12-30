@@ -662,7 +662,7 @@ impl<T: Into<Value> + KnownValueType, const N: usize> From<[T; N]> for Value {
     }
 }
 
-impl<T: TryFrom<Value, Error = ConversionError>, const N: usize> TryFrom<Value> for [T; N] {
+impl<T: FromValue, const N: usize> TryFrom<Value> for [T; N] {
     type Error = ConversionError;
     fn try_from(v: Value) -> Result<Self, Self::Error> {
         match v {
@@ -677,7 +677,7 @@ impl<T: TryFrom<Value, Error = ConversionError>, const N: usize> TryFrom<Value> 
                     .into_iter()
                     .enumerate()
                     .map(|(i, item)| {
-                        T::try_from(item).map_err(|e| ConversionError::IndexError(i, Box::new(e)))
+                        T::from_value(item).map_err(|e| ConversionError::IndexError(i, Box::new(e)))
                     })
                     .collect::<Result<Vec<T>, _>>()?;
                 vec.try_into().map_err(|_| {
@@ -879,7 +879,7 @@ impl TryFrom<Value> for String {
     }
 }
 
-impl<T: TryFrom<Value, Error = ConversionError>> TryFrom<Value> for Vec<T> {
+impl<T: FromValue> TryFrom<Value> for Vec<T> {
     type Error = ConversionError;
     fn try_from(v: Value) -> Result<Self, Self::Error> {
         match v {
@@ -887,14 +887,14 @@ impl<T: TryFrom<Value, Error = ConversionError>> TryFrom<Value> for Vec<T> {
                 .into_iter()
                 .enumerate()
                 .map(|(i, item)| {
-                    T::try_from(item).map_err(|e| ConversionError::IndexError(i, Box::new(e)))
+                    T::from_value(item).map_err(|e| ConversionError::IndexError(i, Box::new(e)))
                 })
                 .collect(),
             Value::Bytes(b) => b
                 .into_iter()
                 .enumerate()
                 .map(|(i, x)| {
-                    T::try_from(Value::U8(x))
+                    T::from_value(Value::U8(x))
                         .map_err(|e| ConversionError::IndexError(i, Box::new(e)))
                 })
                 .collect(),
@@ -915,7 +915,7 @@ impl<T: Into<Value> + KnownValueType + Ord> From<BTreeSet<T>> for Value {
     }
 }
 
-impl<T: TryFrom<Value, Error = ConversionError> + Ord> TryFrom<Value> for BTreeSet<T> {
+impl<T: FromValue + Ord> TryFrom<Value> for BTreeSet<T> {
     type Error = ConversionError;
     fn try_from(v: Value) -> Result<Self, Self::Error> {
         match v {
@@ -923,7 +923,7 @@ impl<T: TryFrom<Value, Error = ConversionError> + Ord> TryFrom<Value> for BTreeS
                 .into_iter()
                 .enumerate()
                 .map(|(i, item)| {
-                    T::try_from(item).map_err(|e| ConversionError::IndexError(i, Box::new(e)))
+                    T::from_value(item).map_err(|e| ConversionError::IndexError(i, Box::new(e)))
                 })
                 .collect(),
             other => Err(ConversionError::ExpectedSet(format!("{:?}", other))),
@@ -948,11 +948,7 @@ impl<K: Into<Value> + KnownValueType + Ord, V: Into<Value> + KnownValueType> Fro
     }
 }
 
-impl<
-        K: TryFrom<Value, Error = ConversionError> + Ord,
-        V: TryFrom<Value, Error = ConversionError>,
-    > TryFrom<Value> for BTreeMap<K, V>
-{
+impl<K: FromValue + Ord, V: FromValue> TryFrom<Value> for BTreeMap<K, V> {
     type Error = ConversionError;
     fn try_from(v: Value) -> Result<Self, Self::Error> {
         match v {
@@ -960,9 +956,9 @@ impl<
                 .into_iter()
                 .enumerate()
                 .map(|(i, (k_val, v_val))| {
-                    let k = K::try_from(k_val)
+                    let k = K::from_value(k_val)
                         .map_err(|e| ConversionError::IndexError(i, Box::new(e)))?;
-                    let v = V::try_from(v_val)
+                    let v = V::from_value(v_val)
                         .map_err(|e| ConversionError::IndexError(i, Box::new(e)))?;
                     Ok((k, v))
                 })
@@ -1151,12 +1147,12 @@ impl<A: Into<Value>> From<(A,)> for Value {
     }
 }
 
-impl<A: TryFrom<Value, Error = ConversionError>> TryFrom<Value> for (A,) {
+impl<A: FromValue> TryFrom<Value> for (A,) {
     type Error = ConversionError;
     fn try_from(v: Value) -> Result<Self, Self::Error> {
         match v {
             Value::Tuple(mut items) if items.len() == 1 => {
-                let a = A::try_from(items.remove(0))
+                let a = A::from_value(items.remove(0))
                     .map_err(|e| ConversionError::IndexError(0, Box::new(e)))?;
                 Ok((a,))
             }
@@ -1172,16 +1168,14 @@ impl<A: Into<Value>, B: Into<Value>> From<(A, B)> for Value {
     }
 }
 
-impl<A: TryFrom<Value, Error = ConversionError>, B: TryFrom<Value, Error = ConversionError>>
-    TryFrom<Value> for (A, B)
-{
+impl<A: FromValue, B: FromValue> TryFrom<Value> for (A, B) {
     type Error = ConversionError;
     fn try_from(v: Value) -> Result<Self, Self::Error> {
         match v {
             Value::Tuple(mut items) if items.len() == 2 => {
-                let b = B::try_from(items.remove(1))
+                let b = B::from_value(items.remove(1))
                     .map_err(|e| ConversionError::IndexError(1, Box::new(e)))?;
-                let a = A::try_from(items.remove(0))
+                let a = A::from_value(items.remove(0))
                     .map_err(|e| ConversionError::IndexError(0, Box::new(e)))?;
                 Ok((a, b))
             }
@@ -1197,21 +1191,16 @@ impl<A: Into<Value>, B: Into<Value>, C: Into<Value>> From<(A, B, C)> for Value {
     }
 }
 
-impl<
-        A: TryFrom<Value, Error = ConversionError>,
-        B: TryFrom<Value, Error = ConversionError>,
-        C: TryFrom<Value, Error = ConversionError>,
-    > TryFrom<Value> for (A, B, C)
-{
+impl<A: FromValue, B: FromValue, C: FromValue> TryFrom<Value> for (A, B, C) {
     type Error = ConversionError;
     fn try_from(v: Value) -> Result<Self, Self::Error> {
         match v {
             Value::Tuple(mut items) if items.len() == 3 => {
-                let c = C::try_from(items.remove(2))
+                let c = C::from_value(items.remove(2))
                     .map_err(|e| ConversionError::IndexError(2, Box::new(e)))?;
-                let b = B::try_from(items.remove(1))
+                let b = B::from_value(items.remove(1))
                     .map_err(|e| ConversionError::IndexError(1, Box::new(e)))?;
-                let a = A::try_from(items.remove(0))
+                let a = A::from_value(items.remove(0))
                     .map_err(|e| ConversionError::IndexError(0, Box::new(e)))?;
                 Ok((a, b, c))
             }
@@ -1227,24 +1216,18 @@ impl<A: Into<Value>, B: Into<Value>, C: Into<Value>, D: Into<Value>> From<(A, B,
     }
 }
 
-impl<
-        A: TryFrom<Value, Error = ConversionError>,
-        B: TryFrom<Value, Error = ConversionError>,
-        C: TryFrom<Value, Error = ConversionError>,
-        D: TryFrom<Value, Error = ConversionError>,
-    > TryFrom<Value> for (A, B, C, D)
-{
+impl<A: FromValue, B: FromValue, C: FromValue, D: FromValue> TryFrom<Value> for (A, B, C, D) {
     type Error = ConversionError;
     fn try_from(v: Value) -> Result<Self, Self::Error> {
         match v {
             Value::Tuple(mut items) if items.len() == 4 => {
-                let d = D::try_from(items.remove(3))
+                let d = D::from_value(items.remove(3))
                     .map_err(|e| ConversionError::IndexError(3, Box::new(e)))?;
-                let c = C::try_from(items.remove(2))
+                let c = C::from_value(items.remove(2))
                     .map_err(|e| ConversionError::IndexError(2, Box::new(e)))?;
-                let b = B::try_from(items.remove(1))
+                let b = B::from_value(items.remove(1))
                     .map_err(|e| ConversionError::IndexError(1, Box::new(e)))?;
-                let a = A::try_from(items.remove(0))
+                let a = A::from_value(items.remove(0))
                     .map_err(|e| ConversionError::IndexError(0, Box::new(e)))?;
                 Ok((a, b, c, d))
             }
