@@ -664,8 +664,15 @@ impl<T: Send> AsyncInstance<T> {
             Err(_) => (INPUT_BUFFER_OFFSET, false),
         };
 
-        // Write input to buffer
+        // Clear the result slots: a guest that fails without writing them must
+        // not have an earlier call's result taken for its error, and freed again.
+        // (Before the input, as a long one in the fixed buffer covers the slots.)
         let memory = self.get_memory()?;
+        memory
+            .write(&mut self.store, RESULT_PTR_OFFSET, &[0; 8])
+            .map_err(|_| RuntimeError::MemoryError("Failed to clear result slots".into()))?;
+
+        // Write input to buffer
         memory
             .write(&mut self.store, in_ptr, &input_bytes)
             .map_err(|_| RuntimeError::MemoryError("Failed to write input".into()))?;
@@ -1145,8 +1152,15 @@ impl InstanceWithHost {
             Err(_) => (INPUT_BUFFER_OFFSET, false),
         };
 
-        // Write input to buffer
+        // Clear the result slots: a guest that fails without writing them must
+        // not have an earlier call's result taken for its error, and freed again.
+        // (Before the input, as a long one in the fixed buffer covers the slots.)
         let memory = self.get_memory()?;
+        memory
+            .write(&mut self.store, RESULT_PTR_OFFSET, &[0; 8])
+            .map_err(|_| RuntimeError::MemoryError("Failed to clear result slots".into()))?;
+
+        // Write input to buffer
         memory
             .write(&mut self.store, in_ptr, &input_bytes)
             .map_err(|_| RuntimeError::MemoryError("Failed to write input".into()))?;
@@ -1455,8 +1469,15 @@ impl<T> Instance<T> {
             Err(_) => (INPUT_BUFFER_OFFSET, false),
         };
 
-        // Write input to buffer
+        // Clear the result slots: a guest that fails without writing them must
+        // not have an earlier call's result taken for its error, and freed again.
+        // (Before the input, as a long one in the fixed buffer covers the slots.)
         let memory = self.get_memory()?;
+        memory
+            .write(&mut self.store, RESULT_PTR_OFFSET, &[0; 8])
+            .map_err(|_| RuntimeError::MemoryError("Failed to clear result slots".into()))?;
+
+        // Write input to buffer
         memory
             .write(&mut self.store, in_ptr, &input_bytes)
             .map_err(|_| RuntimeError::MemoryError("Failed to write input".into()))?;

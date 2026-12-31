@@ -45,6 +45,7 @@ pub enum CallError {
 ///
 /// 1. encode the input,
 /// 2. allocate an input buffer via the guest allocator (fixed-offset fallback),
+///    and clear the output ptr/len slots,
 /// 3. call `name(in_ptr, in_len, result_ptr_slot, result_len_slot) -> status`,
 /// 4. read the output ptr/len slots, then the output (or error) bytes,
 /// 5. decode, freeing guest buffers along the way.
@@ -71,6 +72,10 @@ where
         Err(e @ EngineError::Call { .. }) => return Err(e.into()),
         Err(_) => (INPUT_BUFFER_OFFSET, false),
     };
+    // Clear the result slots: a guest that fails without writing them must not
+    // have an earlier call's result taken for its error, and freed again. (Before
+    // the input, as a long one in the fixed buffer covers the slots.)
+    inst.write_memory(RESULT_PTR_OFFSET, &[0; 8])?;
     inst.write_memory(in_ptr, &input_bytes)?;
 
     let results = inst

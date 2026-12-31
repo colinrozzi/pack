@@ -57,6 +57,11 @@
 
 ### Fixed
 
+- **A guest's silent failure no longer shows an earlier call's result.** When an
+  export returned an error without writing its result slots, as compiled Granite's
+  did for input of the wrong type, the host read the slots of an earlier call: it
+  gave that call's result, already freed, as the error text, and freed it again.
+  The slots are now cleared before each call, so the text is empty.
 - **An `#[export]` parameter can be an `Option` or a `Result`**, also as the state of
   `state = "..."`. It didn't compile: parameters are now decoded with `FromValue`, as
   the results of imports already were. `Option` and `Result` also decode inside a list,
