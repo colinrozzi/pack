@@ -190,6 +190,23 @@ pub enum AbiError {
     InvalidTag(u8),
 }
 
+impl core::fmt::Display for AbiError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::TypeMismatch { expected, got } => {
+                write!(f, "Type mismatch: expected {expected}, got {got}")
+            }
+            Self::InvalidEncoding(why) => write!(f, "Invalid encoding: {why}"),
+            Self::BufferTooSmall { need, have } => {
+                write!(f, "Buffer too small: need {need} bytes, have {have}")
+            }
+            Self::InvalidTag(tag) => write!(f, "Invalid variant tag: {tag}"),
+        }
+    }
+}
+
+impl core::error::Error for AbiError {}
+
 const MAGIC: u32 = u32::from_le_bytes(*b"CGRF");
 
 /// How deep a decoded value, or a type tag, may nest. Decoding recurses as the

@@ -344,18 +344,21 @@ With the `packr` crate as a library:
 
 <!-- host -->
 ```rust
-use packr::{abi::Value, Runtime};
+use packr::{abi::Value, AsyncRuntime};
 
-pub fn call_run(wasm: &[u8]) -> Result<Value, Box<dyn std::error::Error>> {
-    let runtime = Runtime::new();
+pub async fn call_run(wasm: &[u8]) -> Result<Value, Box<dyn std::error::Error>> {
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(wasm)?;
-    let mut instance = module.instantiate()?;
+    let mut instance = module.instantiate_async().await?;
     // run(20) = double(20) + 1 = 41
-    Ok(instance.call_with_value("run", &Value::S64(20))?)
+    Ok(instance
+        .call_with_value_async("run", &Value::S64(20))
+        .await?)
 }
 ```
 
-`AsyncRuntime` does the same with async host functions.
+For a pack that imports host functions, use `instantiate_with_host_async`, and register
+them with `func_async`.
 
 ## Your own types
 
@@ -461,7 +464,7 @@ Done:
 - Guest macros: `pack_types!`, `#[export]`, `#[import]`, `#[import_from]`, `#[derive(GraphValue)]`
 - Embedded interface metadata, and Merkle hashes for compatibility checks
 - Composition into one wasm, with isolated memories and hash-checked links ([design](docs/component-composition.md))
-- Sync and async host functions, with an interceptor for record and replay
+- Async host functions, with an interceptor for record and replay
 - Backends for wasmtime and the browser ([design](docs/engine-axis.md))
 
 Not done:

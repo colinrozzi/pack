@@ -16,7 +16,7 @@
 
 use packr::abi::Value;
 use packr::compose::{compose, Component, GraphLink};
-use packr::runtime::Runtime;
+use packr::runtime::AsyncRuntime;
 use std::process::Command;
 
 mod common;
@@ -38,15 +38,19 @@ fn build_all() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 }
 
 /// Load the composite, call `run(21)`, assert `43`.
-fn assert_runs(composite: &[u8]) {
-    let runtime = Runtime::new();
+async fn assert_runs(composite: &[u8]) {
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(composite)
         .expect("load composite module");
-    let mut instance = module.instantiate().expect("instantiate composite");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("instantiate composite");
 
     let result = instance
-        .call_with_value("run", &Value::S64(21))
+        .call_with_value_async("run", &Value::S64(21))
+        .await
         .expect("call run on composite");
 
     assert_eq!(
@@ -57,8 +61,8 @@ fn assert_runs(composite: &[u8]) {
     );
 }
 
-#[test]
-fn compose_graph_three_components_two_links() {
+#[tokio::test]
+async fn compose_graph_three_components_two_links() {
     let (app, math, util) = build_all();
 
     let components = vec![
@@ -105,13 +109,13 @@ fn compose_graph_three_components_two_links() {
     );
 
     // Correctness proof.
-    assert_runs(&composite);
+    assert_runs(&composite).await;
 }
 
 /// Exercise the manifest/CLI path: write a manifest pointing at the prebuilt
 /// fixtures, run `packr compose <manifest> -o <out>`, and validate the output.
-#[test]
-fn compose_graph_via_manifest_cli() {
+#[tokio::test]
+async fn compose_graph_via_manifest_cli() {
     let (app, math, util) = build_all();
     let dir = std::env::temp_dir().join(format!("packr-compose-cli-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create a temp dir");
@@ -172,5 +176,5 @@ export = "inc"
         3,
         "cli composite must have 3 memories"
     );
-    assert_runs(&composite);
+    assert_runs(&composite).await;
 }

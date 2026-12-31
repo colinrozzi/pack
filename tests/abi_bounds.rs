@@ -5,40 +5,17 @@
 //! aborted the whole process. And it recursed as deep as the value nested, so a
 //! long chain of nodes overflowed the stack.
 //!
-//! Both decoders are tested: packr-abi's (what Theater uses, via packr-core)
-//! and the umbrella crate's own copy in `packr::abi`.
-//!
 //! These tests must run where a huge allocation fails rather than being
 //! granted lazily: CI's runners. Locally, `ulimit -v 8000000` first.
 
-use packr::abi::{encode, GraphBuffer, Node, NodeKind, Value, ValueType, MAX_DECODE_DEPTH};
+use packr::abi::{decode, encode, GraphBuffer, Node, NodeKind, Value, ValueType, MAX_DECODE_DEPTH};
 
-type Decode = fn(&[u8]) -> Result<Value, String>;
-
-/// packr-abi's decoder and the umbrella's, by name.
-fn decoders() -> [(&'static str, Decode); 2] {
-    [
-        ("packr_abi", |b| {
-            packr_abi::decode(b).map_err(|e| format!("{e:?}"))
-        }),
-        ("packr::abi", |b| {
-            packr::abi::decode(b).map_err(|e| format!("{e:?}"))
-        }),
-    ]
+fn refuses(bytes: &[u8], label: &str) {
+    assert!(decode(bytes).is_err(), "{label}");
 }
 
-/// Every decoder refuses `bytes`.
-fn all_refuse(bytes: &[u8], label: &str) {
-    for (name, decode) in decoders() {
-        assert!(decode(bytes).is_err(), "{name}: {label}");
-    }
-}
-
-/// Every decoder reads `bytes` as `value`.
-fn all_read(bytes: &[u8], value: &Value) {
-    for (name, decode) in decoders() {
-        assert_eq!(decode(bytes).as_ref(), Ok(value), "{name}");
-    }
+fn reads(bytes: &[u8], value: &Value) {
+    assert_eq!(&decode(bytes).unwrap(), value);
 }
 
 fn graph(root: u32, nodes: Vec<(NodeKind, Vec<u8>)>) -> Vec<u8> {
@@ -107,7 +84,7 @@ fn rejects_counts_the_input_cannot_hold() {
         ),
     ];
     for (label, kind, payload) in cases {
-        all_refuse(&graph(0, vec![(kind, payload)]), label);
+        refuses(&graph(0, vec![(kind, payload)]), label);
     }
 }
 
@@ -116,7 +93,7 @@ fn rejects_counts_the_input_cannot_hold() {
 fn rejects_a_node_count_the_input_cannot_hold() {
     let mut bytes = graph(0, vec![(NodeKind::Bool, vec![1])]);
     bytes[8..12].copy_from_slice(&5_000_000u32.to_le_bytes());
-    all_refuse(&bytes, "node count");
+    refuses(&bytes, "node count");
 }
 
 // A count that does fit still decodes: the bound is on the input, not a limit
@@ -139,7 +116,7 @@ fn decodes_counts_that_fit() {
             fields: (0..100).map(|i| (format!("f{i}"), Value::S32(i))).collect(),
         },
     ] {
-        all_read(&encode(&value).unwrap(), &value);
+        reads(&encode(&value).unwrap(), &value);
     }
 }
 
@@ -183,8 +160,8 @@ fn bounds_value_depth_inner() {
         v
     };
     let ok = tuples(MAX_DECODE_DEPTH);
-    all_read(&encode(&ok).unwrap(), &ok);
-    all_refuse(
+    reads(&encode(&ok).unwrap(), &ok);
+    refuses(
         &encode(&tuples(MAX_DECODE_DEPTH + 1)).unwrap(),
         "one too deep",
     );
@@ -195,7 +172,7 @@ fn bounds_value_depth_inner() {
     for i in 1..n {
         nodes.push((NodeKind::Tuple, u32s(&[1, i - 1])));
     }
-    all_refuse(&graph(n - 1, nodes), "a 200k chain");
+    refuses(&graph(n - 1, nodes), "a 200k chain");
 }
 
 // Type tags nest too (`list<list<...>>`); a deep one is refused.
@@ -208,13 +185,13 @@ fn bounds_type_tag_depth_inner() {
     // a list node whose element type is 100k nested list tags, then s32
     let mut tag = vec![0x07u8; 100_000];
     tag.push(0x02);
-    all_refuse(
+    refuses(
         &graph(0, vec![(NodeKind::List, [tag, u32s(&[0])].concat())]),
         "deep tag",
     );
     // nested values whose type tags grow with them still decode near the limit
     let ok = nested_lists(MAX_DECODE_DEPTH / 2);
-    all_read(&encode(&ok).unwrap(), &ok);
+    reads(&encode(&ok).unwrap(), &ok);
 }
 
 // ---- fuzzing ------------------------------------------------------------------
@@ -337,15 +314,13 @@ fn fuzz_decode_always_answers() {
         let value = random_value(&mut rng, 0);
         let good = encode(&value).unwrap();
         let bad = mutate(&mut rng, &good);
-        for (name, decode) in decoders() {
-            assert_eq!(
-                decode(&good).as_ref(),
-                Ok(&value),
-                "{name} case {case} (FUZZ_SEED={seed}) round trip"
-            );
-            // Ok or Err are both fine; returning at all is the point
-            let _ = decode(&bad);
-        }
+        assert_eq!(
+            decode(&good).unwrap(),
+            value,
+            "case {case} (FUZZ_SEED={seed}) round trip"
+        );
+        // Ok or Err are both fine; returning at all is the point
+        let _ = decode(&bad);
     }
 }
 
@@ -367,8 +342,8 @@ fn doubling_dag(levels: u32) -> Vec<u8> {
 
 #[test]
 fn refuses_shared_nodes() {
-    all_refuse(&doubling_dag(40), "a 40-level doubling DAG");
-    all_refuse(&doubling_dag(1), "one shared node");
+    refuses(&doubling_dag(40), "a 40-level doubling DAG");
+    refuses(&doubling_dag(1), "one shared node");
 }
 
 #[test]

@@ -32,9 +32,9 @@
 //! }
 //! ```
 //!
-//! ## Async Support
+//! ## Running a pack
 //!
-//! For async host functions, use `AsyncRuntime`:
+//! `AsyncRuntime` runs packs, and gives them async host functions:
 //!
 //! ```no_run
 //! use packr::{AsyncCtx, AsyncRuntime};
@@ -97,9 +97,8 @@ pub use parser::{
 };
 pub use runtime::{
     validate_instance_implements_interface, AsyncCompiledModule, AsyncCtx, AsyncInstance,
-    AsyncRuntime, CallInterceptor, CompiledModule, Ctx, DefaultHostProvider, Engine, ErrorHandler,
-    HostFunctionError, HostFunctionErrorKind, HostFunctionProvider, HostLinkerBuilder, Instance,
-    InterfaceBuilder, InterfaceError, LinkerError, Module, Runtime,
+    AsyncRuntime, CallInterceptor, Engine, ErrorHandler, HostFunctionError, HostFunctionErrorKind,
+    HostFunctionProvider, HostLinkerBuilder, InterfaceBuilder, InterfaceError, LinkerError, Module,
 };
 pub use transform::{InterfaceTransform, RpcTransform, TransformRegistry};
 pub use types::{Arena, Case, Field, Function, Param, Type, TypePath};

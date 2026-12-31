@@ -11,18 +11,20 @@ mod source_pack;
 
 use common::build_pack;
 use packr::abi::{FromValue, Value, ValueType};
-use packr::Runtime;
+use packr::AsyncRuntime;
 use source_pack::SourcePack;
 use std::sync::{Arc, Mutex};
 
 /// Call `name` with `args`, as a host does: in a tuple.
-fn call(wasm: &[u8], name: &str, args: Vec<Value>) -> Value {
-    let runtime = Runtime::new();
+async fn call(wasm: &[u8], name: &str, args: Vec<Value>) -> Value {
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(wasm).expect("load");
     module
-        .instantiate()
+        .instantiate_async()
+        .await
         .expect("instantiate")
-        .call_with_value(name, &Value::Tuple(args))
+        .call_with_value_async(name, &Value::Tuple(args))
+        .await
         .unwrap_or_else(|e| panic!("call {name}: {e}"))
 }
 
@@ -30,8 +32,8 @@ fn none() -> Value {
     Value::from(None::<i64>)
 }
 
-#[test]
-fn an_option_parameter() {
+#[tokio::test]
+async fn an_option_parameter() {
     let wasm = SourcePack::new(
         "option-param",
         "packr_guest::pack_types! { exports { or-zero: func(n: option<s64>) -> s64 } }
@@ -40,15 +42,15 @@ fn an_option_parameter() {
     )
     .build();
     assert_eq!(
-        call(&wasm, "or-zero", vec![Some(7i64).into()]),
+        call(&wasm, "or-zero", vec![Some(7i64).into()]).await,
         Value::S64(7)
     );
-    assert_eq!(call(&wasm, "or-zero", vec![none()]), Value::S64(0));
+    assert_eq!(call(&wasm, "or-zero", vec![none()]).await, Value::S64(0));
 }
 
 /// Every place the macro decodes a parameter, and every type an option can be in.
-#[test]
-fn options_and_results_anywhere_in_the_parameters() {
+#[tokio::test]
+async fn options_and_results_anywhere_in_the_parameters() {
     let wasm = SourcePack::new(
         "option-param-anywhere",
         r#"
@@ -152,7 +154,11 @@ fn state_two(s: S, a: Option<i64>, b: i64) -> Result<(S, i64), String> { Ok((s, 
         ("nested", vec![Some(None::<i64>).into()], 1),
         ("nested", vec![Some(Some(5i64)).into()], 5),
     ] {
-        assert_eq!(call(&wasm, name, args), Value::S64(expected), "{name}");
+        assert_eq!(
+            call(&wasm, name, args).await,
+            Value::S64(expected),
+            "{name}"
+        );
     }
 
     for (name, args, output) in [
@@ -160,7 +166,7 @@ fn state_two(s: S, a: Option<i64>, b: i64) -> Result<(S, i64), String> { Ok((s, 
         ("state-one", vec![some(9), some(1)], 1),
         ("state-two", vec![some(9), some(1), 2i64.into()], 3),
     ] {
-        let Value::Result { value: Ok(got), .. } = call(&wasm, name, args) else {
+        let Value::Result { value: Ok(got), .. } = call(&wasm, name, args).await else {
             panic!("{name} did not return ok");
         };
         assert_eq!(*got, (Some(9i64), output).into(), "{name}");
@@ -175,32 +181,37 @@ fn none_of_option() -> Value {
 }
 
 /// `packs/typed-actor`, the example of `world!`, builds and runs.
-#[test]
-fn typed_actor_takes_its_state_as_an_option() {
-    let runtime = Runtime::new();
+#[tokio::test]
+async fn typed_actor_takes_its_state_as_an_option() {
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&build_pack("typed-actor"))
         .expect("load");
     let logged = Arc::new(Mutex::new(Vec::new()));
     let log = logged.clone();
     let mut actor = module
-        .instantiate_with_host((), move |builder| {
+        .instantiate_with_host_async((), move |builder| {
             builder
                 .interface("runtime")?
-                .func_typed("log", move |_: &mut packr::Ctx<'_, ()>, msg: Value| {
+                .func_async("log", move |_: packr::AsyncCtx<()>, msg: Value| {
                     log.lock().unwrap().push(format!("{msg:?}"));
+                    async {}
                 })?
-                .func_typed("get-time", |_: &mut packr::Ctx<'_, ()>, _: Value| 42u64)?;
+                .func_async("get-time", |_: packr::AsyncCtx<()>, _: Value| async {
+                    42u64
+                })?;
             Ok(())
         })
+        .await
         .expect("instantiate");
 
     let state = Some(vec![1u8, 2]);
     let init = actor
-        .call_with_value(
+        .call_with_value_async(
             "actor.init",
             &Value::Tuple(vec![state.clone().into(), "me".to_string().into()]),
         )
+        .await
         .expect("init");
     let Value::Result {
         value: Ok(init), ..
@@ -211,10 +222,11 @@ fn typed_actor_takes_its_state_as_an_option() {
     assert_eq!(bytes(*init), state);
 
     let handled = actor
-        .call_with_value(
+        .call_with_value_async(
             "actor.handle",
             &Value::Tuple(vec![None::<Vec<u8>>.into(), vec![3u8].into()]),
         )
+        .await
         .expect("handle");
     assert_eq!(bytes(handled), Some(vec![3u8]));
 

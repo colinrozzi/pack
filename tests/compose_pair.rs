@@ -8,7 +8,7 @@
 
 use packr::abi::Value;
 use packr::compose::{compose_pair, Link};
-use packr::runtime::Runtime;
+use packr::runtime::AsyncRuntime;
 
 mod common;
 use common::build_pack;
@@ -19,8 +19,8 @@ fn memory_count(wasm: &[u8]) -> usize {
     module.memories.iter().count()
 }
 
-#[test]
-fn compose_pair_double_across_two_memories() {
+#[tokio::test]
+async fn compose_pair_double_across_two_memories() {
     let consumer = build_pack("comp-app");
     let provider = build_pack("math-real");
 
@@ -41,14 +41,18 @@ fn compose_pair_double_across_two_memories() {
     );
 
     // Correctness proof: load, instantiate, call run(21) -> 42.
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&composite)
         .expect("load composite module");
-    let mut instance = module.instantiate().expect("instantiate composite");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("instantiate composite");
 
     let result = instance
-        .call_with_value("run", &Value::S64(21))
+        .call_with_value_async("run", &Value::S64(21))
+        .await
         .expect("call run on composite");
 
     assert_eq!(

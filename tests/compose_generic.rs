@@ -19,7 +19,7 @@
 
 use packr::abi::Value;
 use packr::compose::{compose, Component, GraphLink};
-use packr::runtime::Runtime;
+use packr::runtime::AsyncRuntime;
 
 mod common;
 use common::build_pack;
@@ -30,8 +30,8 @@ fn memory_count(wasm: &[u8]) -> usize {
     module.memories.iter().count()
 }
 
-#[test]
-fn compose_generic_node_with_concrete_sm() {
+#[tokio::test]
+async fn compose_generic_node_with_concrete_sm() {
     let node = build_pack("gen-node");
     let sm = build_pack("gen-sm");
 
@@ -69,13 +69,17 @@ fn compose_generic_node_with_concrete_sm() {
     );
 
     // Correctness: the value crossed the reconciled generic boundary.
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&composite)
         .expect("load composite module");
-    let mut instance = module.instantiate().expect("instantiate composite");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("instantiate composite");
     let result = instance
-        .call_with_value("run", &Value::S64(41))
+        .call_with_value_async("run", &Value::S64(41))
+        .await
         .expect("call run on composite");
     assert_eq!(
         result,

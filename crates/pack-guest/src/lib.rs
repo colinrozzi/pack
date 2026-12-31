@@ -283,10 +283,9 @@ where
     // The status code also signals ownership of the return buffer:
     //   1 = the host guest-allocated it via `__pack_alloc` (we own it, must free);
     //   0 = the host wrote it into its own fixed scratch buffer (must NOT free).
-    // Async host fns (theater's large, unbounded returns) take the guest-allocated
-    // path; sync host fns use the host-owned scratch. Freeing the scratch buffer
-    // would hand the allocator a pointer it never allocated, so this guard is
-    // load-bearing. See `write_host_output_async` on the host side.
+    // packr's hosts always answer 1. Hosts from before 0.27 can answer 0, from a
+    // sync host function, and so can a raw one. Freeing that buffer would hand the
+    // allocator a pointer it never allocated, so this guard is load-bearing.
     let guest_owned = status == 1;
 
     // Decode the result, scoping the borrow so the buffer is no longer aliased

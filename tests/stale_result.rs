@@ -4,7 +4,7 @@
 //! `crates/pack-wasmtime/tests/stale_result.rs`.
 
 use packr::abi::Value;
-use packr::runtime::{AsyncRuntime, HostImports, Runtime, RuntimeError};
+use packr::runtime::{AsyncRuntime, RuntimeError};
 
 #[path = "common/silent_guest.rs"]
 mod silent_guest;
@@ -29,27 +29,5 @@ async fn async_instance() {
     let input = Value::String("a secret".into());
     let first = instance.call_with_value_async("echo", &input).await;
     let second = instance.call_with_value_async("fail", &input).await;
-    check(first, second, instance.read_memory(FREES, 1).unwrap());
-}
-
-#[test]
-fn sync_instance() {
-    let runtime = Runtime::new();
-    let module = runtime.load_module(&guest()).unwrap();
-    let mut instance = module.instantiate().unwrap();
-    let input = Value::String("a secret".into());
-    let first = instance.call_with_value("echo", &input);
-    let second = instance.call_with_value("fail", &input);
-    check(first, second, instance.read_memory(FREES, 1).unwrap());
-}
-
-#[test]
-fn sync_instance_with_host() {
-    let runtime = Runtime::new();
-    let module = runtime.load_module(&guest()).unwrap();
-    let mut instance = module.instantiate_with_imports(HostImports::new()).unwrap();
-    let input = Value::String("a secret".into());
-    let first = instance.call_with_value("echo", &input);
-    let second = instance.call_with_value("fail", &input);
     check(first, second, instance.read_memory(FREES, 1).unwrap());
 }

@@ -1,14 +1,15 @@
 use packr::abi::Value;
-use packr::runtime::Runtime;
+use packr::runtime::AsyncRuntime;
 
-fn main() -> anyhow::Result<()> {
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
     // Test with direct wasmtime to confirm it works
     println!("=== Testing with direct wasmtime ===");
     test_direct()?;
 
-    // Test with pack Runtime
-    println!("\n=== Testing with pack Runtime ===");
-    test_pack_runtime()?;
+    // Test with pack AsyncRuntime
+    println!("\n=== Testing with pack AsyncRuntime ===");
+    test_pack_runtime().await?;
 
     Ok(())
 }
@@ -73,18 +74,18 @@ fn test_direct() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn test_pack_runtime() -> anyhow::Result<()> {
+async fn test_pack_runtime() -> anyhow::Result<()> {
     let wasm_path =
         "/home/colin/work/pack/packs/echo/target/wasm32-unknown-unknown/release/echo_pack.wasm";
     let wasm_bytes = std::fs::read(wasm_path)?;
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes)?;
-    let mut instance = module.instantiate()?;
+    let mut instance = module.instantiate_async().await?;
 
     let input = Value::S64(42);
     println!("Calling echo...");
-    let output = instance.call_with_value("echo", &input)?;
+    let output = instance.call_with_value_async("echo", &input).await?;
     println!("Output: {:?}", output);
 
     Ok(())

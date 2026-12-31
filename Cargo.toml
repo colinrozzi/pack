@@ -87,7 +87,7 @@ toml = "0.8"  # Parse the compose manifest (`packr compose <manifest>`)
 thiserror = "1.0"
 anyhow = "1.0"
 
-# Finds a pack's interface in its wasm (`metadata::find_cgrf_metadata`)
+# The metadata reader, the interface hashes, and the call interceptor
 packr-core = { workspace = true }
 
 # Read a wasm's imports and exports for `packr verify`
@@ -95,14 +95,6 @@ wasmparser = "0.219"
 
 # Component composition: the multi-memory merge post-pass (shim + rewire)
 walrus = "0.23"
-
-# Hashing for interface compatibility
-sha2 = "0.10"
-
-# Async trait support for CallInterceptor and tokio runtime handle for
-# the sync host-bridge -> async interceptor bridge.
-async-trait = "0.1"
-tokio = { version = "1.0", features = ["rt-multi-thread"] }
 
 # Re-export pack-abi types for unified Value/FromValue/ConversionError
 packr-abi = { workspace = true, features = ["std", "serde"] }
@@ -112,6 +104,7 @@ packr-abi = { workspace = true, features = ["derive"] }  # For the doc examples
 wat = "1.0"  # For writing test modules in WAT
 wasmtime = "27"  # Drive the allocator module directly in the 1b bounded-memory test
 walrus = "0.23"  # Count memories in the composite (compose_pair M1 test)
+async-trait = "0.1"  # To implement CallInterceptor
 tokio = { version = "1.0", features = ["rt-multi-thread", "macros", "sync", "time"] }
 
 [[example]]

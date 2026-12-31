@@ -7,9 +7,7 @@
 //! `before_*` to skip the real call.
 //!
 //! All hooks are `async` (async-first): a recorder can apply real back-pressure
-//! (e.g. `.await` a bounded channel send to a chain subscriber). Unlike the old
-//! `packr` runtime there is no sync bridge, so no `block_in_place` /
-//! current-tokio-runtime requirement — the whole path is already async.
+//! (e.g. `.await` a bounded channel send to a chain subscriber).
 
 use async_trait::async_trait;
 use packr_abi::Value;

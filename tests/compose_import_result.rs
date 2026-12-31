@@ -14,13 +14,13 @@
 
 use packr::abi::Value;
 use packr::compose::{compose, Component, GraphLink};
-use packr::runtime::Runtime;
+use packr::runtime::AsyncRuntime;
 
 mod common;
 use common::build_pack;
 
-#[test]
-fn import_from_decodes_a_result_return_without_a_shim() {
+#[tokio::test]
+async fn import_from_decodes_a_result_return_without_a_shim() {
     // `comp-result-app` only compiles if `#[import_from]` decodes a `Result`
     // return through `FromValue`, not `TryFrom<Value>`.
     let prov = build_pack("math-result");
@@ -48,13 +48,17 @@ fn import_from_decodes_a_result_return_without_a_shim() {
 
     let composite = compose(components, &links).expect("compose");
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&composite).expect("load composite");
-    let mut instance = module.instantiate().expect("instantiate composite");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("instantiate composite");
 
     // run(21) -> checked(21) -> Ok(42): the Result decoded across the import.
     let ok = instance
-        .call_with_value("run", &Value::S64(21))
+        .call_with_value_async("run", &Value::S64(21))
+        .await
         .expect("call run(21)");
     match ok {
         Value::Result { value: Ok(v), .. } => assert_eq!(*v, Value::S64(42)),
@@ -63,7 +67,8 @@ fn import_from_decodes_a_result_return_without_a_shim() {
 
     // run(-1) -> checked(-1) -> Err("negative"): the Err arm decodes too.
     let err = instance
-        .call_with_value("run", &Value::S64(-1))
+        .call_with_value_async("run", &Value::S64(-1))
+        .await
         .expect("call run(-1)");
     match err {
         Value::Result { value: Err(e), .. } => {

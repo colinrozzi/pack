@@ -5,10 +5,10 @@
 //! into the pact AST ([`packr_abi::types`]), and computes content-addressed
 //! Merkle-tree interface hashes for O(1) compatibility checking.
 //!
-//! This is the **read side only** — the structural hash primitives themselves
-//! (`hash_list`, `TypeHash`, the `HASH_*` constants, …) live in `packr-abi`
-//! and are used here; the encoders and value/type-space validation from the
-//! umbrella crate are intentionally NOT ported.
+//! This is the **read side only**, and the only reader: `packr::metadata` re-exports
+//! it. The structural hash primitives themselves (`hash_list`, `TypeHash`, the
+//! `HASH_*` constants, …) live in `packr-abi` and are used here; the encoders and
+//! value/type-space validation are in the `packr` crate, as only tools need them.
 
 use packr_abi::types::{Arena, Case, Field, Function, Param, Type, TypeDef, TypeParam, TypePath};
 use packr_abi::{
@@ -19,7 +19,6 @@ use packr_abi::{
 };
 
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 
 // ============================================================================
 // Interface Hashes
@@ -309,30 +308,36 @@ pub enum MetadataError {
 
 // These tag numbers MUST be preserved for backwards compatibility with existing
 // WASM packs. The CGRF wire format uses these variant tags to encode types.
-const TAG_BOOL: u32 = 0;
-const TAG_U8: u32 = 1;
-const TAG_U16: u32 = 2;
-const TAG_U32: u32 = 3;
-const TAG_U64: u32 = 4;
-const TAG_S8: u32 = 5;
-const TAG_S16: u32 = 6;
-const TAG_S32: u32 = 7;
-const TAG_S64: u32 = 8;
-const TAG_F32: u32 = 9;
-const TAG_F64: u32 = 10;
-const TAG_CHAR: u32 = 11;
-const TAG_STRING: u32 = 12;
-const TAG_FLAGS: u32 = 13;
-const TAG_LIST: u32 = 14;
-const TAG_OPTION: u32 = 15;
-const TAG_RESULT: u32 = 16;
-const TAG_RECORD: u32 = 17;
-const TAG_VARIANT: u32 = 18;
-const TAG_TUPLE: u32 = 19;
-const TAG_VALUE: u32 = 20;
-const TAG_UNIT: u32 = 21;
-const TAG_MAP: u32 = 22;
-const TAG_SET: u32 = 23;
+//
+// Public for the encoder, `packr::metadata`.
+#[doc(hidden)]
+pub mod type_tags {
+    pub const TAG_BOOL: u32 = 0;
+    pub const TAG_U8: u32 = 1;
+    pub const TAG_U16: u32 = 2;
+    pub const TAG_U32: u32 = 3;
+    pub const TAG_U64: u32 = 4;
+    pub const TAG_S8: u32 = 5;
+    pub const TAG_S16: u32 = 6;
+    pub const TAG_S32: u32 = 7;
+    pub const TAG_S64: u32 = 8;
+    pub const TAG_F32: u32 = 9;
+    pub const TAG_F64: u32 = 10;
+    pub const TAG_CHAR: u32 = 11;
+    pub const TAG_STRING: u32 = 12;
+    pub const TAG_FLAGS: u32 = 13;
+    pub const TAG_LIST: u32 = 14;
+    pub const TAG_OPTION: u32 = 15;
+    pub const TAG_RESULT: u32 = 16;
+    pub const TAG_RECORD: u32 = 17;
+    pub const TAG_VARIANT: u32 = 18;
+    pub const TAG_TUPLE: u32 = 19;
+    pub const TAG_VALUE: u32 = 20;
+    pub const TAG_UNIT: u32 = 21;
+    pub const TAG_MAP: u32 = 22;
+    pub const TAG_SET: u32 = 23;
+}
+use type_tags::*;
 
 // ============================================================================
 // Metadata Decoding
@@ -489,68 +494,7 @@ pub fn metadata_with_hashes_from_module(
 /// each containing function signatures. This is converted to an Arena
 /// with two child arenas: one for imports, one for exports.
 pub fn decode_metadata(bytes: &[u8]) -> Result<Arena, MetadataError> {
-    let value = decode_prefix(bytes)
-        .map(|(v, _)| v)
-        .map_err(|e| MetadataError::DecodeFailed(format!("{:?}", e)))?;
-
-    match value {
-        Value::Record { fields, .. } => {
-            let mut imports = Vec::new();
-            let mut exports = Vec::new();
-            let mut type_defs = Vec::new();
-            let mut type_params = Vec::new();
-
-            for (name, val) in fields {
-                match name.as_str() {
-                    "imports" => imports = decode_func_sig_list(val, &mut type_defs)?,
-                    "exports" => exports = decode_func_sig_list(val, &mut type_defs)?,
-                    "type-params" => type_params = decode_type_param_list(val)?,
-                    _ => {}
-                }
-            }
-
-            // Build an Arena with imports and exports as child arenas
-            let mut arena = Arena::new("package");
-            arena.type_params = type_params;
-
-            if !imports.is_empty() {
-                let mut import_arena = Arena::new("imports");
-                let mut by_interface: HashMap<String, Vec<Function>> = HashMap::new();
-                for (interface, func) in imports {
-                    by_interface.entry(interface).or_default().push(func);
-                }
-                for (interface_name, funcs) in by_interface {
-                    let mut interface_arena = Arena::new(interface_name);
-                    for func in funcs {
-                        interface_arena.add_function(func);
-                    }
-                    import_arena.add_child(interface_arena);
-                }
-                arena.add_child(import_arena);
-            }
-
-            if !exports.is_empty() {
-                let mut export_arena = Arena::new("exports");
-                let mut by_interface: HashMap<String, Vec<Function>> = HashMap::new();
-                for (interface, func) in exports {
-                    by_interface.entry(interface).or_default().push(func);
-                }
-                for (interface_name, funcs) in by_interface {
-                    let mut interface_arena = Arena::new(interface_name);
-                    for func in funcs {
-                        interface_arena.add_function(func);
-                    }
-                    export_arena.add_child(interface_arena);
-                }
-                arena.add_child(export_arena);
-            }
-
-            Ok(arena)
-        }
-        _ => Err(MetadataError::InvalidStructure(
-            "expected record at top level".into(),
-        )),
-    }
+    Ok(decode_metadata_with_hashes(bytes)?.arena)
 }
 
 /// Decode CGRF bytes into metadata with interface hashes.
@@ -561,73 +505,59 @@ pub fn decode_metadata_with_hashes(bytes: &[u8]) -> Result<MetadataWithHashes, M
     let value = decode_prefix(bytes)
         .map(|(v, _)| v)
         .map_err(|e| MetadataError::DecodeFailed(format!("{:?}", e)))?;
-
-    match value {
-        Value::Record { fields, .. } => {
-            let mut imports = Vec::new();
-            let mut exports = Vec::new();
-            let mut import_hashes = Vec::new();
-            let mut export_hashes = Vec::new();
-            let mut type_defs = Vec::new();
-            let mut type_params = Vec::new();
-
-            for (name, val) in fields {
-                match name.as_str() {
-                    "imports" => imports = decode_func_sig_list(val, &mut type_defs)?,
-                    "exports" => exports = decode_func_sig_list(val, &mut type_defs)?,
-                    "import-hashes" => import_hashes = decode_interface_hash_list(val)?,
-                    "export-hashes" => export_hashes = decode_interface_hash_list(val)?,
-                    "type-params" => type_params = decode_type_param_list(val)?,
-                    _ => {}
-                }
-            }
-
-            // Build the arena (same as decode_metadata)
-            let mut arena = Arena::new("package");
-            arena.type_params = type_params;
-
-            if !imports.is_empty() {
-                let mut import_arena = Arena::new("imports");
-                let mut by_interface: HashMap<String, Vec<Function>> = HashMap::new();
-                for (interface, func) in imports {
-                    by_interface.entry(interface).or_default().push(func);
-                }
-                for (interface_name, funcs) in by_interface {
-                    let mut interface_arena = Arena::new(interface_name);
-                    for func in funcs {
-                        interface_arena.add_function(func);
-                    }
-                    import_arena.add_child(interface_arena);
-                }
-                arena.add_child(import_arena);
-            }
-
-            if !exports.is_empty() {
-                let mut export_arena = Arena::new("exports");
-                let mut by_interface: HashMap<String, Vec<Function>> = HashMap::new();
-                for (interface, func) in exports {
-                    by_interface.entry(interface).or_default().push(func);
-                }
-                for (interface_name, funcs) in by_interface {
-                    let mut interface_arena = Arena::new(interface_name);
-                    for func in funcs {
-                        interface_arena.add_function(func);
-                    }
-                    export_arena.add_child(interface_arena);
-                }
-                arena.add_child(export_arena);
-            }
-
-            Ok(MetadataWithHashes {
-                arena,
-                import_hashes,
-                export_hashes,
-            })
-        }
-        _ => Err(MetadataError::InvalidStructure(
+    let Value::Record { fields, .. } = value else {
+        return Err(MetadataError::InvalidStructure(
             "expected record at top level".into(),
-        )),
+        ));
+    };
+
+    let mut imports = Vec::new();
+    let mut exports = Vec::new();
+    let mut import_hashes = Vec::new();
+    let mut export_hashes = Vec::new();
+    let mut type_defs = Vec::new();
+    let mut arena = Arena::new("package");
+
+    for (name, val) in fields {
+        match name.as_str() {
+            "imports" => imports = decode_func_sig_list(val, &mut type_defs)?,
+            "exports" => exports = decode_func_sig_list(val, &mut type_defs)?,
+            "import-hashes" => import_hashes = decode_interface_hash_list(val)?,
+            "export-hashes" => export_hashes = decode_interface_hash_list(val)?,
+            "type-params" => arena.type_params = decode_type_param_list(val)?,
+            _ => {}
+        }
     }
+
+    for (section, sigs) in [("imports", imports), ("exports", exports)] {
+        if !sigs.is_empty() {
+            arena.add_child(section_arena(section, sigs));
+        }
+    }
+
+    Ok(MetadataWithHashes {
+        arena,
+        import_hashes,
+        export_hashes,
+    })
+}
+
+/// An arena with a child for each interface, interfaces in the order they first appear
+/// (the order the encoder wrote them), so decoding and re-encoding metadata gives the
+/// same bytes on every run; a hash map's order changes from process to process.
+fn section_arena(section: &str, sigs: Vec<(String, Function)>) -> Arena {
+    let mut arena = Arena::new(section);
+    for (interface, func) in sigs {
+        match arena.children.iter_mut().find(|i| i.name == interface) {
+            Some(found) => found.add_function(func),
+            None => {
+                let mut new = Arena::new(interface);
+                new.add_function(func);
+                arena.add_child(new);
+            }
+        }
+    }
+    arena
 }
 
 /// Decode a list of interface hashes.
