@@ -450,7 +450,8 @@ pack/
 └── docs/                   # design docs; docs/history holds retired ones
 ```
 
-To work on Pack, run `nix develop`, then `cargo test --workspace`.
+To work on Pack, run `nix develop`, then `cargo test --workspace`. CI runs the same
+commands with the dependencies already compiled (`tools/ci-cargo.sh`, in `nix develop .#ci`).
 
 ## Status
 
