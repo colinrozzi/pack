@@ -21,8 +21,6 @@ jobs:
         with:
           cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
 
-      - uses: DeterminateSystems/magic-nix-cache-action@main
-
       # The embedded allocator (assets/pack_alloc_module.wasm) is a committed
       # asset, so compilation/lint need no wasm build here.
       - name: Check
@@ -44,8 +42,6 @@ jobs:
         with:
           cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
 
-      - uses: DeterminateSystems/magic-nix-cache-action@main
-
       - name: Test
         run: nix develop .#ci --command tools/ci-cargo.sh test --workspace
 
@@ -65,8 +61,6 @@ jobs:
       - uses: ./.github/actions/nix
         with:
           cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
-
-      - uses: DeterminateSystems/magic-nix-cache-action@main
 
       # packr-web is a workspace member, but its code and tests only mean
       # anything on wasm32. The dev shell's runner executes the tests in Node.

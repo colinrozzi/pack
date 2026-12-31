@@ -149,12 +149,12 @@ catch the problem. `mailbox_decode_bench.rs` counts allocations, and
 Its dependencies come compiled, as a Nix derivation: `ciDeps` in flake.nix runs CI's own cargo commands over
 empty crates. `tools/ci-cargo.sh` puts the result in `target/`, and cargo compiles the rest.
 
-**Why:** a derivation is kept by what it's made of, so any branch finds it, in cache.colinrozzi.com or in
-the run's own cache. Compiling the dependencies was most of the time a run took before its tests.
+**Why:** a derivation is kept by what it's made of, so any branch finds it, in cache.colinrozzi.com.
+Compiling the dependencies was most of the time a run took before its tests.
 
 **So:** `tools/ci-cargo.sh` fails if cargo compiles a dependency again, as that would only show as a slow
 run: when CI's commands change, the ones in flake.nix change with them. After a change to a Cargo.toml, a
-Cargo.lock or flake.lock, build the shells on the nixos box, or CI compiles the dependencies itself once:
+Cargo.lock or flake.lock, build the shells on the nixos box, or every job compiles the dependencies itself:
 `nix build --no-link .#devShells.x86_64-linux.ci`. A cache that's down makes a run slow, and doesn't fail it.
 
 *That Nix should help with the cargo dependencies: Colin, 2026-12-31. How: decided in building, ticket
