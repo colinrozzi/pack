@@ -1,5 +1,5 @@
-//! PIC build of the echo pack, used by the 1b dynamic-linking loader test
-//! (`tests/pic_composition.rs`). Identical logic to `packs/echo`, but built
+//! PIC build of the echo pack, from the shared-memory composition that
+//! `packr compose` replaced. No test uses it. Identical logic to `packs/echo`, but built
 //! as a position-independent side module (see `.cargo/config.toml`) so it can
 //! share a runtime-assigned memory with the in-wasm allocator.
 

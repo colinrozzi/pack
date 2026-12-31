@@ -4,7 +4,7 @@
 
 Pack uses **Merkle-tree hashing** to enable O(1) interface compatibility checking. Every type, function, and interface has a content-addressed hash computed from its structure. If two hashes match, the interfaces are compatible.
 
-```
+```text
 Actor A                              Actor B
    │                                    │
    │ import-hashes:                     │ export-hashes:
@@ -85,7 +85,7 @@ Primitives have fixed, well-known hashes:
 
 Compound types hash their components:
 
-```
+```text
 hash(list<T>)        = sha256(TAG_LIST || hash(T))
 hash(option<T>)      = sha256(TAG_OPTION || hash(T))
 hash(result<T, E>)   = sha256(TAG_RESULT || hash(T) || hash(E))
@@ -96,7 +96,7 @@ hash(tuple<T1, T2>)  = sha256(TAG_TUPLE || count || hash(T1) || hash(T2))
 
 Records and variants hash their fields/cases in **sorted order** (by name) for canonical ordering:
 
-```
+```text
 hash(record { y: s32, x: s32 })
   = sha256(TAG_RECORD || 2 || "x" || hash(s32) || "y" || hash(s32))
 
@@ -105,7 +105,7 @@ hash(record { y: s32, x: s32 })
 
 Type names are NOT included:
 
-```
+```text
 hash(record Point { x: s32 })  ==  hash(record Vec2 { x: s32 })
 ```
 
@@ -113,7 +113,7 @@ hash(record Point { x: s32 })  ==  hash(record Vec2 { x: s32 })
 
 Functions hash parameter types and result types (names excluded):
 
-```
+```text
 hash(func add(a: s32, b: s32) -> s32)
   = sha256(TAG_FUNCTION || 2 || hash(s32) || hash(s32) || 1 || hash(s32))
                           ^params                         ^results
@@ -123,7 +123,7 @@ hash(func add(a: s32, b: s32) -> s32)
 
 Interfaces hash their name plus sorted bindings:
 
-```
+```text
 hash(interface Math { add: func..., mul: func... })
   = sha256(TAG_INTERFACE || "Math"
            || type_bindings...   // sorted by name
@@ -145,7 +145,7 @@ variant sexpr {
 
 The hash uses `HASH_SELF_REF` for the recursive reference:
 
-```
+```text
 hash(sexpr) = sha256(TAG_VARIANT || 2
                      || "lst" || hash(list<SELF_REF>)
                      || "sym" || hash(string))
@@ -157,7 +157,7 @@ This produces a stable hash even for recursive structures.
 
 Pack metadata includes interface hashes:
 
-```
+```text
 record package-metadata {
     imports: list<function-sig>,
     exports: list<function-sig>,
@@ -187,64 +187,58 @@ record interface-hash {
 4. Mismatch → error with details
 
 ```rust
-let metadata = decode_metadata_with_hashes(&bytes)?;
+use packr::{MetadataWithHashes, TypeHash};
 
-for import in &metadata.import_hashes {
-    let provider_hash = get_provider_export_hash(&import.name)?;
-    if import.hash != provider_hash {
-        return Err(InterfaceMismatch {
-            interface: import.name.clone(),
-            expected: import.hash,
-            got: provider_hash,
-        });
-    }
+/// The first import whose hash differs from its provider's.
+fn first_mismatch<'a>(
+    consumer: &'a MetadataWithHashes,
+    provider_hash: impl Fn(&str) -> Option<TypeHash>,
+) -> Option<&'a str> {
+    consumer
+        .import_hashes
+        .iter()
+        .find(|import| provider_hash(&import.name) != Some(import.hash))
+        .map(|import| import.name.as_str())
 }
 ```
 
 ## API Reference
 
-### pack-abi (Guest Side)
+### packr-abi
 
 ```rust
-use pack_abi::{
-    TypeHash,
-    hash_list, hash_option, hash_result, hash_tuple,
-    hash_record, hash_variant, hash_function, hash_interface,
-    Binding,
-};
+use packr_abi::{hash_function, hash_interface, hash_record, Binding, HASH_S32};
 
 // Compute a record hash
-let point_hash = hash_record(&[
-    ("x", HASH_S32),
-    ("y", HASH_S32),
-]);
+let point_hash = hash_record(&[("x", HASH_S32), ("y", HASH_S32)]);
 
 // Compute an interface hash
+let binary_op = hash_function(&[HASH_S32, HASH_S32], &[HASH_S32]);
 let math_hash = hash_interface(
     "math/ops",
-    &[],  // type bindings
+    &[Binding { name: "point", hash: point_hash }],
     &[
-        Binding { name: "add", hash: add_func_hash },
-        Binding { name: "mul", hash: mul_func_hash },
+        Binding { name: "add", hash: binary_op },
+        Binding { name: "mul", hash: binary_op },
     ],
 );
 ```
 
-### pack (Host Side)
+### packr (Host Side)
 
 ```rust
-use pack::{decode_metadata_with_hashes, MetadataWithHashes, InterfaceHash};
+use packr::{decode_metadata_with_hashes, MetadataError};
 
-let metadata: MetadataWithHashes = decode_metadata_with_hashes(&bytes)?;
+fn print_hashes(metadata: &[u8]) -> Result<(), MetadataError> {
+    let metadata = decode_metadata_with_hashes(metadata)?;
 
-// Check import hashes
-for import in &metadata.import_hashes {
-    println!("Import: {} -> {}", import.name, import.hash);
-}
-
-// Check export hashes
-for export in &metadata.export_hashes {
-    println!("Export: {} -> {}", export.name, export.hash);
+    for import in &metadata.import_hashes {
+        println!("Import: {} -> {}", import.name, import.hash);
+    }
+    for export in &metadata.export_hashes {
+        println!("Export: {} -> {}", export.name, export.hash);
+    }
+    Ok(())
 }
 ```
 

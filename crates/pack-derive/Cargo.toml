@@ -14,3 +14,9 @@ proc-macro = true
 proc-macro2 = "1.0"
 quote = "1.0"
 syn = { version = "2.0", features = ["full", "extra-traits"] }
+
+[dev-dependencies]
+# For the doc examples. No version: cargo leaves it out when publishing, which this
+# circular dependency would block.
+packr-abi = { path = "../pack-abi", features = ["derive"] }
+packr-guest = { path = "../pack-guest" }

@@ -24,3 +24,8 @@ sha2 = { version = "0.10", default-features = false }
 packr-derive = { workspace = true, optional = true }
 # Optional serde support for host-side usage
 serde = { version = "1.0", default-features = false, features = ["derive", "alloc"], optional = true }
+
+[dev-dependencies]
+# For the doc examples. No version: cargo leaves it out when publishing, which this
+# circular dependency would block.
+packr-abi = { path = ".", features = ["derive"] }

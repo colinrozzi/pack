@@ -108,6 +108,7 @@ tokio = { version = "1.0", features = ["rt-multi-thread"] }
 packr-abi = { workspace = true, features = ["std", "serde"] }
 
 [dev-dependencies]
+packr-abi = { workspace = true, features = ["derive"] }  # For the doc examples
 wat = "1.0"  # For writing test modules in WAT
 wasmtime = "27"  # Drive the allocator module directly in the 1b bounded-memory test
 walrus = "0.23"  # Count memories in the composite (compose_pair M1 test)

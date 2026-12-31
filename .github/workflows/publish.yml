@@ -51,21 +51,10 @@ jobs:
 
       - uses: DeterminateSystems/magic-nix-cache-action@main
 
-      # pic_composition tests load the PIC test fixtures (gitignored under
-      # packs/*/target); build them from each pack's own dir for the PIC
-      # link flags. (The embedded allocator is the committed assets/ file.)
-      - name: Build PIC test packs
-        run: |
-          nix develop --command bash -c '
-            set -e
-            for pack in echo-pic hostcall-pic doubler-pic adder-pic; do
-              (cd "packs/$pack" && cargo build --release --target wasm32-unknown-unknown)
-            done
-          '
-
       - name: Test
         run: |
           nix develop --command cargo test --workspace
+          nix develop --command cargo test --doc -p packr-guest --target wasm32-unknown-unknown
           nix develop --command cargo test -p packr-abi --features derive
           nix develop --command cargo test -p packr-web --target wasm32-unknown-unknown
 

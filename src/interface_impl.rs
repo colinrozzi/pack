@@ -6,20 +6,28 @@
 //!
 //! # Example
 //!
-//! ```ignore
-//! let interface = InterfaceImpl::new("theater:simple/runtime")
-//!     .func("log", |ctx: &mut Ctx<State>, msg: String| {
-//!         println!("{}", msg);
-//!     })
-//!     .func("get-state", |ctx: &mut Ctx<State>| -> String {
-//!         ctx.data().state.clone()
-//!     });
+//! ```
+//! use packr::{HostLinkerBuilder, InterfaceImpl, LinkerError};
 //!
-//! // Get the interface hash (computed from function signatures)
+//! // Only the signatures of these closures are used
+//! let interface = InterfaceImpl::new("theater:simple/runtime")
+//!     .func("log", |_msg: String| {})
+//!     .func("get-state", || -> String { String::new() });
+//!
+//! // The interface hash, computed from the function signatures
 //! let hash = interface.hash();
 //!
-//! // Register with a linker
-//! builder.register_interface(&interface)?;
+//! // Implement the functions when instantiating a pack
+//! fn register(
+//!     builder: &mut HostLinkerBuilder<'_, String>,
+//!     interface: &InterfaceImpl,
+//! ) -> Result<(), LinkerError> {
+//!     let (mut functions, _hash) = builder.interface_from_impl(interface)?;
+//!     functions
+//!         .func_typed("log", |_ctx, msg: String| println!("{msg}"))?
+//!         .func_typed("get-state", |ctx, _: ()| ctx.data().clone())?;
+//!     Ok(())
+//! }
 //! ```
 
 use crate::metadata::TypeHash;
@@ -356,10 +364,21 @@ impl InterfaceImpl {
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// let pact = parse_pact(include_str!("../../../pact/runtime.pact"))
-    ///     .expect("embedded runtime.pact should be valid");
+    /// ```
+    /// use packr::{parse_pact, InterfaceImpl};
+    ///
+    /// let pact = parse_pact(r#"
+    ///     interface runtime {
+    ///         @package: string = "theater:simple"
+    ///
+    ///         exports {
+    ///             log: func(msg: string)
+    ///         }
+    ///     }
+    /// "#).expect("a valid interface");
+    ///
     /// let interface = InterfaceImpl::from_pact(&pact);
+    /// assert_eq!(interface.name(), "theater:simple/runtime");
     /// ```
     pub fn from_pact(pact: &PactInterface) -> Self {
         // Get package from metadata (e.g., "theater:simple")

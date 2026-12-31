@@ -5,8 +5,12 @@
 //!
 //! # Example
 //!
-//! ```ignore
+// The examples that define a panic handler compile only without std, so they are
+// compiled for wasm32 (`cargo test --doc --target wasm32-unknown-unknown`).
+#![cfg_attr(target_arch = "wasm32", doc = "```no_run")]
+#![cfg_attr(not(target_arch = "wasm32"), doc = "```ignore")]
 //! #![no_std]
+//! # #![no_main]
 //! extern crate alloc;
 //!
 //! use packr_guest::export;
@@ -27,6 +31,11 @@
 //! ```
 
 #![cfg_attr(not(test), no_std)]
+
+// Compiles the Rust examples in the document, with the doc examples here.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/generics.md")]
+mod generics_doc {}
 
 pub extern crate alloc;
 
@@ -307,8 +316,9 @@ where
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```no_run
 /// packr_guest::bump_allocator!(64 * 1024); // 64KB heap
+/// # fn main() {}
 /// ```
 #[macro_export]
 macro_rules! bump_allocator {
@@ -371,7 +381,11 @@ macro_rules! bump_allocator {
 ///
 /// # Example
 ///
-/// ```ignore
+#[cfg_attr(target_arch = "wasm32", doc = "```no_run")]
+#[cfg_attr(not(target_arch = "wasm32"), doc = "```ignore")]
+/// # #![no_std]
+/// # #![no_main]
+/// packr_guest::bump_allocator!(64 * 1024);
 /// packr_guest::panic_handler!();
 /// ```
 #[macro_export]
@@ -404,7 +418,10 @@ macro_rules! panic_handler {
 ///
 /// # Example
 ///
-/// ```ignore
+#[cfg_attr(target_arch = "wasm32", doc = "```no_run")]
+#[cfg_attr(not(target_arch = "wasm32"), doc = "```ignore")]
+/// # #![no_std]
+/// # #![no_main]
 /// packr_guest::setup_guest!();
 /// ```
 #[macro_export]
@@ -421,7 +438,14 @@ macro_rules! setup_guest {
 /// accessor, and the `__pack_resume` export the host re-enters. Pair with
 /// `#[async_export]` / `#[async_import]`. See `docs/async-abi.md`.
 ///
-/// ```ignore
+#[cfg_attr(target_arch = "wasm32", doc = "```no_run")]
+#[cfg_attr(not(target_arch = "wasm32"), doc = "```ignore")]
+/// #![no_std]
+/// # #![no_main]
+/// extern crate alloc;
+///
+/// use packr_guest::Value;
+///
 /// packr_guest::setup_async_guest!();
 ///
 /// #[packr_guest::async_import(module = "math", name = "double")]

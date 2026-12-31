@@ -1,6 +1,7 @@
 //! A PIC pack that IMPORTS a host function and calls it — exercises host
 //! function arg/return marshalling under PIC dynamic linking (the seam
 //! theater-dev flagged). `run` forwards its input to the host `double_it`.
+//! From the shared-memory composition that `packr compose` replaced; no test uses it.
 
 #![no_std]
 

@@ -8,7 +8,7 @@
 //!
 //! Enable the `derive` feature to use `#[derive(GraphValue)]`:
 //!
-//! ```ignore
+//! ```
 //! use packr_abi::{GraphValue, Value};
 //!
 //! #[derive(GraphValue)]
@@ -20,6 +20,7 @@
 //! let point = Point { x: 10, y: 20 };
 //! let value: Value = point.into();
 //! let back: Point = value.try_into().unwrap();
+//! assert_eq!((back.x, back.y), (10, 20));
 //! ```
 
 #![cfg_attr(not(feature = "std"), no_std)]

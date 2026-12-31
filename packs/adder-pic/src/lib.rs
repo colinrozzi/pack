@@ -1,9 +1,9 @@
-//! Doubles then adds one — PIC build that imports another PACK's function.
+//! Doubles then adds one, importing `math.double` and `math.big`.
 //!
-//! Identical logic to `packs/adder`, but a position-independent side module
-//! (see `.cargo/config.toml` + the `pic` feature). Its `math::double` import is
-//! wired DIRECTLY to `doubler-pic`'s `double` export in one shared memory — no
-//! cross-memory bridge. Used by the multi-pack PIC composition test.
+//! `crates/pack-wasmtime/tests/end_to_end.rs` builds it as an ordinary module and
+//! provides both imports from the host. A `cargo build` in this directory makes a
+//! position-independent side module instead (see `.cargo/config.toml` + the `pic`
+//! feature), for the shared-memory composition that `packr compose` replaced.
 
 #![no_std]
 
@@ -26,12 +26,11 @@ packr_guest::pack_types! {
     }
 }
 
-/// Imported from the "math" module — wired to doubler-pic's `double` export by
-/// the composition loader (shared memory, direct call).
+/// Imported from the "math" module.
 #[import_from("math")]
 fn double(n: i64) -> i64;
 
-/// Imported large-return function (wired to doubler-pic's `big`).
+/// Imported large-return function.
 #[import_from("math")]
 fn big(n: i64) -> Value;
 

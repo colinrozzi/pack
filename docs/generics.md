@@ -56,7 +56,10 @@ A generic pact type lowers to a generic Rust type, and `#[derive(GraphValue)]`
 works on generic types directly:
 
 ```rust
+use packr_guest::GraphValue;
+
 #[derive(GraphValue)]
+#[graph(crate = "packr_guest::composite_abi")]
 struct Pair<A, B> {
     first: A,
     second: B,
@@ -94,7 +97,7 @@ Composition can wire a **generic** side (a component written against `s`) to a
 **concrete** side that pins `s` to an actual type — for example an RSM node
 generic over its state machine's state, composed with a concrete SM:
 
-```
+```text
 node   imports  sm   over   s          (generic)
 sm     exports  sm   over   chat-state (concrete)
 ```
@@ -117,6 +120,11 @@ Declare an interface parameter at the top level of a `pack_types!` block:
 ```rust
 packr_guest::pack_types! {
     type s
+
+    record sm-event {
+        payload: list<u8>,
+    }
+
     imports {
         sm {
             apply: func(event: sm-event, state: s) -> s,
@@ -158,7 +166,10 @@ encodes byte-identically to the inner value (no wire cost). The `pact!` codegen
 emits it for you; a hand-written `#[derive(GraphValue)]` type uses it directly:
 
 ```rust
+use packr_guest::{GraphValue, Rec};
+
 #[derive(GraphValue)]
+#[graph(crate = "packr_guest::composite_abi")]
 struct Cons {
     head: i64,
     tail: Option<Rec<Cons>>,

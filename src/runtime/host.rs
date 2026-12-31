@@ -6,18 +6,29 @@
 //!
 //! # Example
 //!
-//! ```ignore
-//! let instance = module.instantiate_with_host(MyState::new(), |builder| {
+//! ```no_run
+//! use packr::Runtime;
+//! use wasmtime::Caller;
+//!
+//! struct MyState {
+//!     log: Vec<String>,
+//! }
+//!
+//! # fn run(wasm_bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
+//! let runtime = Runtime::new();
+//! let module = runtime.load_module(&wasm_bytes)?;
+//! let instance = module.instantiate_with_host(MyState { log: vec![] }, |builder| {
 //!     builder.interface("theater:simple/runtime")?
 //!         .func_typed("log", |ctx, msg: String| {
-//!             ctx.data().log(msg);
+//!             ctx.data_mut().log.push(msg);
 //!         })?
-//!         .func_raw("alloc", |caller, size: i32| -> i32 {
-//!             // direct memory access
-//!             42
+//!         .func_raw("add", |_caller: Caller<'_, MyState>, a: i32, b: i32| -> i32 {
+//!             a + b // plain wasm values, or direct memory access
 //!         })?;
 //!     Ok(())
 //! })?;
+//! # Ok(())
+//! # }
 //! ```
 
 use crate::abi::{decode, encode, PackType, Value};
@@ -345,11 +356,11 @@ impl<'a, T> HostLinkerBuilder<'a, T> {
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// builder.on_error(|err| {
-    ///     tracing::error!("Host function error: {}", err);
-    ///     metrics::increment("host_function_errors");
-    /// });
+    /// ```no_run
+    /// # struct MyState;
+    /// # fn register(builder: &mut packr::HostLinkerBuilder<'_, MyState>) {
+    /// builder.on_error(|err| eprintln!("Host function error: {err:?}"));
+    /// # }
     /// ```
     pub fn on_error<F>(&mut self, handler: F) -> &mut Self
     where
@@ -367,9 +378,16 @@ impl<'a, T> HostLinkerBuilder<'a, T> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
+    /// # use wasmtime::Caller;
+    /// # struct MyState;
+    /// # fn register(builder: &mut packr::HostLinkerBuilder<'_, MyState>) -> Result<(), packr::LinkerError> {
     /// builder.interface("theater:simple/runtime")?
-    ///     .func_raw("log", |caller, ptr: i32, len: i32| { ... })?;
+    ///     .func_raw("log", |_caller: Caller<'_, MyState>, ptr: i32, len: i32| {
+    ///         println!("{len} bytes at {ptr}");
+    ///     })?;
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn interface(&mut self, name: &str) -> Result<InterfaceBuilder<'_, 'a, T>, LinkerError> {
         let error_handler = self.error_handler.clone();
@@ -392,20 +410,25 @@ impl<'a, T> HostLinkerBuilder<'a, T> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
+    /// # use packr::InterfaceImpl;
+    /// # struct MyState;
+    /// # fn register(builder: &mut packr::HostLinkerBuilder<'_, MyState>) -> Result<(), packr::LinkerError> {
     /// // Declare interface structure (for hashing)
     /// let interface = InterfaceImpl::new("theater:simple/runtime")
-    ///     .func("log", |msg: String| {})
-    ///     .func("add", |a: i32, b: i32| -> i32 { 0 });
+    ///     .func("log", |_msg: String| {})
+    ///     .func("add", |_a: i32, _b: i32| -> i32 { 0 });
     ///
     /// // Register implementations and get the hash
     /// let (mut iface, hash) = builder.interface_from_impl(&interface)?;
     /// iface
-    ///     .func_typed("log", |ctx, msg: String| { println!("{}", msg); })?
-    ///     .func_typed("add", |ctx, a: i32, b: i32| -> i32 { a + b })?;
+    ///     .func_typed("log", |_ctx, msg: String| println!("{msg}"))?
+    ///     .func_typed("add", |_ctx, (a, b): (i32, i32)| a + b)?;
     ///
     /// // Use hash for compatibility checking
-    /// println!("Interface hash: {}", hash);
+    /// println!("Interface hash: {hash}");
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn interface_from_impl(
         &mut self,
@@ -574,13 +597,22 @@ impl<T: 'static> InterfaceBuilder<'_, '_, T> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
+    /// # use std::sync::Mutex;
+    /// # use wasmtime::Caller;
+    /// struct MyState {
+    ///     alloc_offset: Mutex<usize>,
+    /// }
+    ///
+    /// # fn register(interface: &mut packr::InterfaceBuilder<'_, '_, MyState>) -> Result<(), packr::LinkerError> {
     /// interface.func_raw("alloc", |caller: Caller<'_, MyState>, size: i32| -> i32 {
     ///     let mut offset = caller.data().alloc_offset.lock().unwrap();
     ///     let ptr = *offset;
     ///     *offset += size as usize;
     ///     ptr as i32
     /// })?;
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn func_raw<Params, Results>(
         &mut self,
@@ -610,13 +642,20 @@ impl<T: 'static> InterfaceBuilder<'_, '_, T> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
+    /// use packr::Ctx;
+    /// use packr_abi::GraphValue;
+    /// # struct MyState;
+    ///
     /// #[derive(GraphValue)]
     /// struct Point { x: i64, y: i64 }
     ///
-    /// interface.func_typed("translate", |ctx: &mut Ctx<'_, MyState>, point: Point| {
+    /// # fn register(interface: &mut packr::InterfaceBuilder<'_, '_, MyState>) -> Result<(), packr::LinkerError> {
+    /// interface.func_typed("translate", |_ctx: &mut Ctx<'_, MyState>, point: Point| {
     ///     Point { x: point.x + 10, y: point.y + 10 }
     /// })?;
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn func_typed<P, R, F>(&mut self, name: &str, func: F) -> Result<&mut Self, LinkerError>
     where
@@ -759,10 +798,14 @@ impl<T: 'static> InterfaceBuilder<'_, '_, T> {
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// interface.func_typed_result("parse", |ctx, input: String| -> Result<SExpr, String> {
-    ///     parse_sexpr(&input).map_err(|e| e.to_string())
+    /// ```no_run
+    /// # struct MyState;
+    /// # fn register(interface: &mut packr::InterfaceBuilder<'_, '_, MyState>) -> Result<(), packr::LinkerError> {
+    /// interface.func_typed_result("parse", |_ctx, input: String| -> Result<i64, String> {
+    ///     input.parse::<i64>().map_err(|e| e.to_string())
     /// })?;
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn func_typed_result<P, R, E, F>(
         &mut self,
@@ -933,14 +976,21 @@ impl<T: Send + Clone + 'static> InterfaceBuilder<'_, '_, T> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
+    /// use packr::AsyncCtx;
+    ///
+    /// # async fn fetch_url(url: &str) -> String { url.to_string() }
+    /// #[derive(Clone)]
+    /// struct MyState { base_url: String }
+    ///
+    /// # fn register(builder: &mut packr::HostLinkerBuilder<'_, MyState>) -> Result<(), packr::LinkerError> {
     /// builder.interface("theater:runtime")?
     ///     .func_async("fetch", |ctx: AsyncCtx<MyState>, url: String| async move {
     ///         // Access state through ctx.data()
-    ///         let base_url = ctx.data().base_url.clone();
-    ///         let response = fetch_url(&format!("{}/{}", base_url, url)).await;
-    ///         response.body
+    ///         fetch_url(&format!("{}/{}", ctx.data().base_url, url)).await
     ///     })?;
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn func_async<P, R, F, Fut>(
         &mut self,
@@ -1106,12 +1156,21 @@ impl<T: Send + Clone + 'static> InterfaceBuilder<'_, '_, T> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
+    /// use packr::AsyncCtx;
+    ///
+    /// # async fn fetch_url(url: &str) -> std::io::Result<String> { Ok(url.to_string()) }
+    /// #[derive(Clone)]
+    /// struct MyState { base_url: String }
+    ///
+    /// # fn register(builder: &mut packr::HostLinkerBuilder<'_, MyState>) -> Result<(), packr::LinkerError> {
     /// builder.interface("theater:runtime")?
     ///     .func_async_result("fetch", |ctx: AsyncCtx<MyState>, url: String| async move {
-    ///         let base = ctx.data().base_url.clone();
-    ///         fetch_url(&format!("{}/{}", base, url)).await.map_err(|e| e.to_string())
+    ///         let url = format!("{}/{}", ctx.data().base_url, url);
+    ///         fetch_url(&url).await.map_err(|e| e.to_string())
     ///     })?;
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn func_async_result<P, R, E, F, Fut>(
         &mut self,
@@ -1289,14 +1348,21 @@ impl<T: Send + Clone + 'static> InterfaceBuilder<'_, '_, T> {
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```no_run
+/// use packr::{abi::Value, AsyncCtx};
+///
+/// # async fn process_with_config(_config: &str, input: Value) -> Value { input }
+/// #[derive(Clone)]
+/// struct MyState { config: String }
+///
+/// # fn register(builder: &mut packr::HostLinkerBuilder<'_, MyState>) -> Result<(), packr::LinkerError> {
 /// builder.interface("theater:runtime")?
 ///     .func_async("process", |ctx: AsyncCtx<MyState>, input: Value| async move {
-///         // Access cloned state
-///         let config = ctx.data().config.clone();
-///         // Async operations...
-///         process_with_config(&config, input).await
+///         // The state is a clone, so it can be held across an await
+///         process_with_config(&ctx.data().config, input).await
 ///     })?;
+/// # Ok(())
+/// # }
 /// ```
 pub struct AsyncCtx<T> {
     state: T,
@@ -1334,13 +1400,16 @@ impl<T> AsyncCtx<T> {
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
+/// use packr::{HostFunctionProvider, HostLinkerBuilder, LinkerError};
+/// # struct MyState;
+///
 /// struct LoggingProvider;
 ///
 /// impl HostFunctionProvider<MyState> for LoggingProvider {
 ///     fn register(&self, builder: &mut HostLinkerBuilder<'_, MyState>) -> Result<(), LinkerError> {
 ///         builder.interface("logging")?
-///             .func_raw("log", |caller, ptr, len| { ... })?;
+///             .func_typed("log", |_ctx, msg: String| println!("{msg}"))?;
 ///         Ok(())
 ///     }
 /// }

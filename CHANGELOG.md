@@ -82,6 +82,12 @@
   Adding a file to `pact/` still isn't noticed until something else rebuilds the
   pack.
 
+### Documentation
+
+- **The Rust examples in the docs compile**, and CI fails if one stops. Several named
+  things that don't exist, such as `CompositionBuilder` in `#[import_from]`, which now
+  describes `packr compose`.
+
 ## v0.26.0 (2026-12-27)
 
 ### Changed (BREAKING)
