@@ -2,8 +2,8 @@
 //!
 //! Identical logic to `packs/doubler`, but built as a position-independent
 //! side module (see `.cargo/config.toml` + the `pic` feature) so it can share a
-//! runtime-assigned memory with the in-wasm allocator and other packs. Used by
-//! the multi-pack PIC composition test alongside `adder-pic`.
+//! runtime-assigned memory with the in-wasm allocator and other packs. That
+//! composition was replaced by `packr compose`, and no test uses this pack.
 
 #![no_std]
 

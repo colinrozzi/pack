@@ -914,6 +914,7 @@ name = "packr-abi"
 version = "0.26.0"
 dependencies = [
  "hashbrown 0.14.5",
+ "packr-abi",
  "packr-derive",
  "serde",
  "sha2",
@@ -935,6 +936,8 @@ dependencies = [
 name = "packr-derive"
 version = "0.26.0"
 dependencies = [
+ "packr-abi",
+ "packr-guest",
  "proc-macro2",
  "quote",
  "syn",
@@ -955,6 +958,7 @@ name = "packr-guest-macros"
 version = "0.26.0"
 dependencies = [
  "packr-abi",
+ "packr-guest",
  "proc-macro2",
  "quote",
  "syn",

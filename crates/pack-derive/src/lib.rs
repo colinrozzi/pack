@@ -5,7 +5,7 @@
 //!
 //! # Example
 //!
-//! ```ignore
+//! ```
 //! use packr_abi::{GraphValue, Value};
 //!
 //! #[derive(GraphValue)]
@@ -17,6 +17,7 @@
 //! let point = Point { x: 10, y: 20 };
 //! let value: Value = point.into();
 //! let back: Point = value.try_into().unwrap();
+//! assert_eq!((back.x, back.y), (10, 20));
 //! ```
 //!
 //! # Crate Path
@@ -24,7 +25,7 @@
 //! By default, the macro expects `packr_abi` to be in scope. For `no_std` guests
 //! using `packr_guest`, specify the crate path:
 //!
-//! ```ignore
+//! ```
 //! use packr_guest::GraphValue;
 //!
 //! #[derive(GraphValue)]
@@ -81,7 +82,8 @@ fn get_crate_path(attrs: &[Attribute]) -> proc_macro2::TokenStream {
 ///
 /// Structs are converted to `Value::Record` with field names as keys.
 ///
-/// ```ignore
+/// ```
+/// # use packr_abi::GraphValue;
 /// #[derive(GraphValue)]
 /// struct Person {
 ///     name: String,
@@ -93,7 +95,8 @@ fn get_crate_path(attrs: &[Attribute]) -> proc_macro2::TokenStream {
 ///
 /// Enums are converted to `Value::Variant` with the variant index as tag.
 ///
-/// ```ignore
+/// ```
+/// # use packr_abi::GraphValue;
 /// #[derive(GraphValue)]
 /// enum Shape {
 ///     Circle(f64),           // tag 0, payload = radius

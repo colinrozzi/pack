@@ -95,9 +95,8 @@ impl Parse for ExportArgs {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use packr_guest::export;
-/// use packr_guest::Value;
+/// ```no_run
+/// use packr_guest::{export, GraphValue, Value};
 ///
 /// // Value mode - raw Value handling
 /// #[export]
@@ -105,15 +104,18 @@ impl Parse for ExportArgs {
 ///     input
 /// }
 ///
-/// // Typed mode with Pact validation
-/// #[export(pact = "my:package/geo.translate")]
-/// fn translate(p: Point, dx: i32, dy: i32) -> Point {
-///     Point { x: p.x + dx, y: p.y + dy }
+/// // Typed mode, checked against the crate's `pact/` directory
+/// #[export(pact = "my:pack/counter.add")]
+/// fn add(count: i64, by: i64) -> i64 {
+///     count + by
 /// }
 ///
 /// // State mode for Theater actors - state automatically extracted/wrapped
-/// #[derive(Clone, Default, IntoValue, FromValue)]
-/// struct MyState { count: i32 }
+/// #[derive(GraphValue)]
+/// #[graph(crate = "packr_guest::composite_abi")]
+/// struct MyState {
+///     count: i32,
+/// }
 ///
 /// #[export(name = "theater:simple/actor.init", state = "MyState")]
 /// fn init(state: MyState) -> Result<(MyState, ()), String> {
@@ -122,10 +124,10 @@ impl Parse for ExportArgs {
 ///
 /// #[export(name = "theater:simple/counter.increment", state = "MyState")]
 /// fn increment(state: MyState, amount: i32) -> Result<(MyState, i32), String> {
-///     let mut new_state = state;
-///     new_state.count += amount;
-///     Ok((new_state, new_state.count))
+///     let count = state.count + amount;
+///     Ok((MyState { count }, count))
 /// }
+/// # fn main() {}
 /// ```
 ///
 /// # Generated Code
@@ -808,24 +810,22 @@ impl Parse for ImportFnSignature {
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```no_run
 /// use packr_guest::import;
 ///
-/// // Import a log function from the host (manual module specification)
+/// // Import a function from the host
 /// #[import(module = "theater:simple/runtime")]
 /// fn log(msg: String);
 ///
-/// // Import with Pact path - module and name derived automatically
-/// #[import(pact = "theater:simple/runtime.log")]
-/// fn log(msg: String);
-///
-/// // Import with a custom function name
+/// // Give it another name here
 /// #[import(module = "theater:simple/runtime", name = "log")]
 /// fn my_log(msg: String);
 ///
-/// // Import a function that returns a value
-/// #[import(pact = "theater:simple/runtime.get-chain")]
-/// fn get_chain() -> Chain;
+/// // Take the module and name from the crate's `pact/` directory, which the
+/// // signature is checked against
+/// #[import(pact = "my:pack/runtime.get-time")]
+/// fn get_time() -> u64;
+/// # fn main() {}
 /// ```
 ///
 /// # Generated Code
@@ -1015,7 +1015,9 @@ pub fn import(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// # Inline
 ///
-/// ```ignore
+/// ```no_run
+/// extern crate alloc;
+///
 /// packr_guest::pact! {
 ///     variant sexpr {
 ///         sym(string),
@@ -1027,6 +1029,7 @@ pub fn import(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///         export eval: func(expr: sexpr) -> sexpr
 ///     }
 /// }
+/// # fn main() { let _ = Sexpr::Num(1); }
 /// ```
 ///
 /// # From a shared file
@@ -1034,8 +1037,11 @@ pub fn import(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Point the macro at a specific file so several crates can share ONE
 /// definition instead of copying (or symlinking) it into each repo:
 ///
-/// ```ignore
-/// packr_guest::pact!(from "../shared/api.pact");   // or: pact!("../shared/api.pact")
+/// ```no_run
+/// extern crate alloc;
+///
+/// packr_guest::pact!(from "../../packs/shared-api.pact");
+/// # fn main() { let _ = Greeting { to: String::new(), times: 1 }; }
 /// ```
 ///
 /// A relative path resolves against `CARGO_MANIFEST_DIR` (the crate root); an
@@ -1052,7 +1058,7 @@ pub fn import(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// A Pact file can pull type definitions from another Pact file with a
 /// path-based `use`, so a type is single-sourced instead of hand-mirrored:
 ///
-/// ```ignore
+/// ```pact
 /// // consumer.pact
 /// use "../shared.pact".{msg, chat-state};
 /// record snapshot { latest: chat-state, last-msg: msg }
@@ -1310,25 +1316,16 @@ fn read_pact_file(path_str: &str) -> Result<(String, std::path::PathBuf), String
 ///
 /// # Usage
 ///
-/// Create a `pact/` directory in your crate root with `.pact` files:
+/// Create a `pact/` directory in your crate root with `.pact` files, such as
+/// `pact/world.pact`:
 ///
 /// ```pact
-/// // pact/world.pact
-/// interface runtime {
-///     log: func(msg: string)
-///     get-time: func() -> u64
-/// }
-///
-/// world my-actor {
-///     import runtime
-///     export init: func(state: option<list<u8>>) -> option<list<u8>>
-/// }
+#[doc = include_str!("../pact/world.pact")]
 /// ```
 ///
 /// Then in your Rust code:
 ///
-/// ```ignore
-/// #![no_std]
+/// ```no_run
 /// extern crate alloc;
 ///
 /// use packr_guest::export;
@@ -1337,11 +1334,12 @@ fn read_pact_file(path_str: &str) -> Result<(String, std::path::PathBuf), String
 /// packr_guest::world!();
 ///
 /// #[export]
-/// fn init(state: Option<Vec<u8>>) -> Option<Vec<u8>> {
+/// fn add(count: i64, by: i64) -> i64 {
 ///     // Use generated import - fully typed!
-///     runtime::log("Starting!");
-///     state
+///     runtime::log("Adding!");
+///     count + by
 /// }
+/// # fn main() {}
 /// ```
 ///
 /// # What Gets Generated
@@ -1541,15 +1539,26 @@ impl Parse for ImportFromArgs {
 /// Import a function from another pack in a composition.
 ///
 /// This macro generates a wrapper function for calling functions exported by
-/// other packs when using `CompositionBuilder` to wire packs together.
+/// other packs, which `packr compose` links together into one wasm.
 ///
 /// Unlike `#[import]` which imports from the host runtime, `#[import_from]`
 /// imports from another composed pack.
 ///
 /// # Example
 ///
-/// ```ignore
-/// use packr_guest::{import_from, export, Value};
+/// ```no_run
+/// use packr_guest::{export, import_from};
+///
+/// packr_guest::pack_types! {
+///     imports {
+///         math {
+///             double: func(n: s64) -> s64,
+///         }
+///     }
+///     exports {
+///         process: func(n: s64) -> s64,
+///     }
+/// }
 ///
 /// // Import the "double" function from the "math" pack
 /// #[import_from("math")]
@@ -1557,35 +1566,36 @@ impl Parse for ImportFromArgs {
 ///
 /// // Use it in an export
 /// #[export]
-/// fn process(input: Value) -> Value {
-///     let n: i64 = input.try_into().unwrap();
-///     let doubled = double(n);
-///     Value::from(doubled + 1)
+/// fn process(n: i64) -> i64 {
+///     double(n) + 1
 /// }
+/// # fn main() {}
 /// ```
 ///
 /// # With Custom Function Name
 ///
-/// ```ignore
+/// ```no_run
+/// # use packr_guest::import_from;
 /// // Import "transform" from "math" but call it "double" locally
 /// #[import_from("math", name = "transform")]
 /// fn double(n: i64) -> i64;
+/// # fn main() {}
 /// ```
 ///
 /// # How It Works
 ///
-/// When you use `CompositionBuilder::wire()`:
-/// ```ignore
-/// CompositionBuilder::new()
-///     .add_package("adder", adder_wasm)
-///     .add_package("math", math_wasm)
-///     .wire("adder", "math", "double", "math", "double")
-///     .build()?;
+/// The macro generates a wasm import from the module `math`. `packr compose` links it
+/// to the pack that exports `math.double`, and writes one wasm:
+///
+/// ```sh
+/// packr compose -o composite.wasm app.wasm math.wasm
 /// ```
 ///
-/// The composition wires `adder`'s import of `math::double` to `math`'s export.
-/// The `#[import_from("math")]` macro generates the import with module name "math"
-/// that the composition system can satisfy.
+/// The first wasm is the entry, whose exports become the composite's. A link is made
+/// only if the interface hashes on both sides match, so declare the import in
+/// `pack_types!` too. An import that no other pack exports stays one, for the host to
+/// provide. When several export it, a compose manifest says which to use: see "Compose
+/// them" in the [README](https://github.com/colinrozzi/pack#compose-them).
 #[proc_macro_attribute]
 pub fn import_from(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as ImportFromArgs);
@@ -1735,18 +1745,23 @@ pub fn import_from(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// ## Inline syntax:
 ///
-/// ```ignore
+/// ```no_run
+/// # use packr_guest::{export, Value};
 /// packr_guest::pack_types! {
 ///     exports {
 ///         echo: func(input: value) -> value,
 ///         transform: func(input: value) -> value,
 ///     }
 /// }
+/// # #[export] fn echo(input: Value) -> Value { input }
+/// # #[export] fn transform(input: Value) -> Value { input }
+/// # fn main() {}
 /// ```
 ///
 /// With imports:
 ///
-/// ```ignore
+/// ```no_run
+/// # use packr_guest::{export, Value};
 /// packr_guest::pack_types! {
 ///     imports {
 ///         math {
@@ -1757,12 +1772,17 @@ pub fn import_from(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///         process: func(input: value) -> value,
 ///     }
 /// }
+/// # #[export] fn process(input: Value) -> Value { input }
+/// # fn main() {}
 /// ```
 ///
 /// ## File-based syntax:
 ///
-/// ```ignore
-/// packr_guest::pack_types!(file = "actor.types");
+/// ```no_run
+/// # use packr_guest::{export, Value};
+/// packr_guest::pack_types!(file = "doc/actor.types");
+/// # #[export] fn echo(input: Value) -> Value { input }
+/// # fn main() {}
 /// ```
 ///
 /// The file path is relative to the crate's `CARGO_MANIFEST_DIR`. The file is

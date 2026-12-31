@@ -124,6 +124,9 @@
           echo "Running workspace tests..."
           cargo test --workspace
           echo ""
+          echo "Compiling the guest doc examples (wasm32)..."
+          cargo test --doc -p packr-guest --target wasm32-unknown-unknown
+          echo ""
           echo "Running derive tests..."
           cargo test -p packr-abi --features derive
           echo ""

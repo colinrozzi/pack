@@ -42,22 +42,12 @@ jobs:
 
       - uses: DeterminateSystems/magic-nix-cache-action@main
 
-      # The pic_composition tests load prebuilt PIC side-modules from
-      # packs/*/target (gitignored). Build each from its own dir so its
-      # .cargo/config.toml PIC link flags apply — a repo-root --manifest-path build
-      # silently drops them and produces a plain module missing __wasm_call_ctors.
-      # (pack-alloc is a committed asset; only the PIC test fixtures need building.)
-      - name: Build PIC test packs
-        run: |
-          nix develop --command bash -c '
-            set -e
-            for pack in echo-pic hostcall-pic doubler-pic adder-pic; do
-              (cd "packs/$pack" && cargo build --release --target wasm32-unknown-unknown)
-            done
-          '
-
       - name: Test
         run: nix develop --command cargo test --workspace
+
+      # Their panic handler needs a target without std. `--workspace` runs the rest.
+      - name: Guest doc examples (wasm32)
+        run: nix develop --command cargo test --doc -p packr-guest --target wasm32-unknown-unknown
 
       - name: Derive tests
         run: nix develop --command cargo test -p packr-abi --features derive

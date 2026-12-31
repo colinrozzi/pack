@@ -234,30 +234,6 @@ pub(crate) fn assert_self_contained(module: &Module) -> Result<(), RuntimeError>
 // Async Runtime
 // ============================================================================
 
-/// An async-enabled pack runtime.
-///
-/// Use this when you need to register async host functions or call WASM
-/// functions asynchronously.
-///
-/// # Example
-///
-/// ```ignore
-/// let runtime = AsyncRuntime::new();
-/// let module = runtime.load_module(&wasm_bytes)?;
-///
-/// let instance = module.instantiate_with_host_async(MyState::new(), |builder| {
-///     builder.interface("theater:runtime")?
-///         .func_async("fetch", |ctx, url: String| {
-///             Box::pin(async move {
-///                 // async operation here
-///                 fetch_url(&url).await
-///             })
-///         })?;
-///     Ok(())
-/// }).await?;
-///
-/// let result = instance.call_with_value_async("process", &input, 0).await?;
-/// ```
 /// A deadline delta meaning "never trap until a caller arms a real one."
 ///
 /// NOT `u64::MAX`: `Store::set_epoch_deadline` computes `current_epoch() + delta`,
@@ -268,6 +244,33 @@ pub(crate) fn assert_self_contained(module: &Module) -> Result<(), RuntimeError>
 /// overflow for any realistic epoch count.
 const NO_EPOCH_DEADLINE: u64 = u64::MAX / 2;
 
+/// An async-enabled pack runtime.
+///
+/// Use this when you need to register async host functions or call WASM
+/// functions asynchronously.
+///
+/// # Example
+///
+/// ```no_run
+/// use packr::{abi::Value, AsyncCtx, AsyncRuntime};
+///
+/// # async fn fetch_url(url: &str) -> String { url.to_string() }
+/// # async fn run(wasm_bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
+/// let runtime = AsyncRuntime::new();
+/// let module = runtime.load_module(&wasm_bytes)?;
+///
+/// let mut instance = module.instantiate_with_host_async((), |builder| {
+///     builder.interface("theater:runtime")?
+///         .func_async("fetch", |_ctx: AsyncCtx<()>, url: String| async move {
+///             fetch_url(&url).await
+///         })?;
+///     Ok(())
+/// }).await?;
+///
+/// let result = instance.call_with_value_async("process", &Value::S64(5)).await?;
+/// # Ok(())
+/// # }
+/// ```
 pub struct AsyncRuntime {
     engine: Engine,
 }
@@ -454,14 +457,21 @@ impl AsyncCompiledModule<'_> {
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// let instance = module.instantiate_with_host_async(MyState::new(), |builder| {
+    /// ```no_run
+    /// # use packr::{AsyncCtx, AsyncRuntime};
+    /// # async fn fetch_url(url: &str) -> String { url.to_string() }
+    /// # async fn run(wasm_bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
+    /// # let runtime = AsyncRuntime::new();
+    /// # let module = runtime.load_module(&wasm_bytes)?;
+    /// let instance = module.instantiate_with_host_async((), |builder| {
     ///     builder.interface("theater:runtime")?
-    ///         .func_async("fetch", |ctx, url: String| {
-    ///             Box::pin(async move { fetch(&url).await })
+    ///         .func_async("fetch", |_ctx: AsyncCtx<()>, url: String| async move {
+    ///             fetch_url(&url).await
     ///         })?;
     ///     Ok(())
     /// }).await?;
+    /// # Ok(())
+    /// # }
     /// ```
     pub async fn instantiate_with_host_async<T, F>(
         &self,
@@ -960,14 +970,22 @@ impl CompiledModule<'_> {
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// let mut linker = Linker::new(&engine);
-    /// let mut builder = HostLinkerBuilder::new(&engine, &mut linker);
+    /// ```no_run
+    /// use packr::{HostLinkerBuilder, Runtime};
+    /// use wasmtime::Linker;
+    ///
+    /// # fn run(wasm_bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
+    /// # let runtime = Runtime::new();
+    /// # let module = runtime.load_module(&wasm_bytes)?;
+    /// let mut linker = Linker::new(module.engine());
+    /// let mut builder = HostLinkerBuilder::new(module.engine(), &mut linker);
     ///
     /// builder.interface("my:api/v1")?
-    ///     .func_raw("process", |caller, ptr, len| { ... })?;
+    ///     .func_typed("process", |_ctx, n: i64| n + 1)?;
     ///
-    /// let instance = module.instantiate_with_linker(linker, MyState::new())?;
+    /// let instance = module.instantiate_with_linker(linker, ())?;
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn instantiate_with_linker<T: 'static>(
         &self,
@@ -990,12 +1008,18 @@ impl CompiledModule<'_> {
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// let instance = module.instantiate_with_host(MyState::new(), |builder| {
+    /// ```no_run
+    /// # use packr::Runtime;
+    /// # fn run(wasm_bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
+    /// # let runtime = Runtime::new();
+    /// # let module = runtime.load_module(&wasm_bytes)?;
+    /// let instance = module.instantiate_with_host((), |builder| {
     ///     builder.interface("theater:simple/runtime")?
-    ///         .func_raw("log", |caller, ptr, len| { ... })?;
+    ///         .func_typed("log", |_ctx, msg: String| println!("{msg}"))?;
     ///     Ok(())
     /// })?;
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn instantiate_with_host<T, F>(
         &self,

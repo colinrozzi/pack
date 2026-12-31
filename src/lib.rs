@@ -36,18 +36,29 @@
 //!
 //! For async host functions, use `AsyncRuntime`:
 //!
-//! ```ignore
+//! ```no_run
+//! use packr::{AsyncCtx, AsyncRuntime};
+//!
+//! # async fn fetch(url: &str) -> String { url.to_string() }
+//! # async fn run(wasm_bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
 //! let runtime = AsyncRuntime::new();
 //! let module = runtime.load_module(&wasm_bytes)?;
 //!
-//! let instance = module.instantiate_with_host_async(MyState::new(), |builder| {
+//! let instance = module.instantiate_with_host_async((), |builder| {
 //!     builder.interface("theater:runtime")?
-//!         .func_async("fetch", |ctx, url: String| {
-//!             Box::pin(async move { fetch(&url).await })
+//!         .func_async("fetch", |_ctx: AsyncCtx<()>, url: String| async move {
+//!             fetch(&url).await
 //!         })?;
 //!     Ok(())
 //! }).await?;
+//! # Ok(())
+//! # }
 //! ```
+
+// Compiles the Rust examples in the document, with the doc examples here.
+#[cfg(doctest)]
+#[doc = include_str!("../docs/INTERFACE-HASHING.md")]
+mod interface_hashing_doc {}
 
 pub mod abi;
 pub mod codegen;

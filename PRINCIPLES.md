@@ -71,6 +71,22 @@ are welcome, in a document marked as ideas.
 
 *Decided 2026-12-25 (#151, #152, #154).*
 
+## Doc examples are compiled
+
+Every Rust example in a doc comment, and in the guides `docs/generics.md` and
+`docs/INTERFACE-HASHING.md`, is compiled by `cargo test`. None is marked `ignore`, which
+`tests/doc_examples.rs` checks.
+
+**Why:** all but one were `ignore`d, so nothing noticed when they named an API that had
+been removed, or had never existed.
+
+**So:** an example that can't run in a test is `no_run`, with the lines it needs hidden
+behind `# `. One that compiles only for wasm32 is compiled there, in its own CI step.
+Design sketches (`docs/DESIGN.md`, `docs/engine-axis.md`) aren't covered.
+
+*Decided in building, ticket t-8c70d6, 2026-12-31. The ticket asked that CI fail when a doc
+example stops compiling.*
+
 ## A wrong pact fails the build; an unknown one doesn't
 
 If a pack's code can't be what its pact says, the pack doesn't build, and the error shows

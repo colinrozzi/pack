@@ -23,8 +23,8 @@ packr_guest::pack_types! {
 }
 
 /// Import the double function from the "math" module.
-/// This will be wired to the doubler pack's "double" export
-/// by the CompositionBuilder.
+/// `packr compose` links it to the pack that exports `math.double`; otherwise it stays
+/// an import, for the host to provide.
 #[import_from("math")]
 fn double(n: i64) -> i64;
 
