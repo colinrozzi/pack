@@ -67,6 +67,24 @@ impl TypeHash {
         }
         s
     }
+
+    /// Format as short hex (first 8 chars).
+    #[cfg(feature = "std")]
+    pub fn to_short_hex(&self) -> String {
+        let mut s = self.to_hex();
+        s.truncate(8);
+        s
+    }
+}
+
+/// The first 8 hex digits.
+impl core::fmt::Display for TypeHash {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for b in &self.0[..4] {
+            write!(f, "{:02x}", b)?;
+        }
+        Ok(())
+    }
 }
 
 // ============================================================================

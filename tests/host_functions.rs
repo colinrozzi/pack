@@ -1,8 +1,8 @@
-//! Integration tests for the new host function registration API
+//! Integration tests for the host function registration API
 
 use packr::abi::Value;
 use packr::runtime::{HostLinkerBuilder, LinkerError};
-use packr::Runtime;
+use packr::AsyncRuntime;
 use wasmtime::Caller;
 
 /// Simple state for testing
@@ -17,13 +17,15 @@ impl TestState {
     }
 }
 
-#[test]
-fn test_namespaced_interface_registration() {
+#[tokio::test]
+async fn test_namespaced_interface_registration() {
     // Module with namespaced imports - uses (i32, i32) -> i32 signature for compatibility
     let module_wat = r#"
     (module
         (import "theater:simple/runtime" "add_offset" (func $add_offset (param i32 i32) (result i32)))
-        (memory (export "memory") 1)
+        (memory (export "memory") 2)
+        (func (export "__pack_alloc") (param i32) (result i32) (i32.const 0x10000))
+        (func (export "__pack_free") (param i32 i32))
 
         (func $compute (param $a i32) (param $b i32) (result i32)
             (call $add_offset (local.get $a) (local.get $b))
@@ -34,13 +36,13 @@ fn test_namespaced_interface_registration() {
     "#;
 
     let wasm_bytes = wat::parse_str(module_wat).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
 
     let state = TestState::new(100); // offset of 100
 
     let mut instance = module
-        .instantiate_with_host(state, |builder| {
+        .instantiate_with_host_async(state, |builder| {
             builder.interface("theater:simple/runtime")?.func_raw(
                 "add_offset",
                 |caller: Caller<'_, TestState>, a: i32, b: i32| -> i32 {
@@ -49,104 +51,27 @@ fn test_namespaced_interface_registration() {
             )?;
             Ok(())
         })
+        .await
         .expect("instantiate");
 
     // compute(5, 10) should return 5 + 10 + 100 = 115
     let result = instance
-        .call_i32_i32_to_i32("compute", 5, 10)
+        .call_i32_i32_to_i32_async("compute", 5, 10)
+        .await
         .expect("call");
     assert_eq!(result, 115);
 }
 
-#[test]
-fn test_func_typed_with_value() {
-    // Module that wraps a host function call - the host function uses Graph ABI
-    // Guest-allocates ABI: (in_ptr, in_len, out_ptr_ptr, out_len_ptr) -> status
-    let module_wat = r#"
-    (module
-        (import "test" "double" (func $double (param i32 i32 i32 i32) (result i32)))
-        (memory (export "memory") 1)
-
-        ;; Reserve space for result slots at fixed offset (16KB)
-        (global $result_ptr_offset i32 (i32.const 16384))
-        (global $result_len_offset i32 (i32.const 16388))
-        ;; Output data offset
-        (global $output_offset i32 (i32.const 16392))
-
-        ;; Wrapper that calls host function with guest-allocates ABI
-        ;; and copies result to caller's slots
-        (func $call_double (param $in_ptr i32) (param $in_len i32) (param $out_ptr_ptr i32) (param $out_len_ptr i32) (result i32)
-            (local $status i32)
-            (local $result_ptr i32)
-            (local $result_len i32)
-
-            ;; Call host function - it writes ptr/len to our slots
-            (local.set $status
-                (call $double
-                    (local.get $in_ptr)
-                    (local.get $in_len)
-                    (global.get $result_ptr_offset)
-                    (global.get $result_len_offset)))
-
-            ;; If error, propagate
-            (if (i32.lt_s (local.get $status) (i32.const 0))
-                (then (return (local.get $status))))
-
-            ;; Read result ptr/len from slots
-            (local.set $result_ptr (i32.load (global.get $result_ptr_offset)))
-            (local.set $result_len (i32.load (global.get $result_len_offset)))
-
-            ;; Copy result to our output area
-            (memory.copy (global.get $output_offset) (local.get $result_ptr) (local.get $result_len))
-
-            ;; Write our output location to caller's slots
-            (i32.store (local.get $out_ptr_ptr) (global.get $output_offset))
-            (i32.store (local.get $out_len_ptr) (local.get $result_len))
-
-            (i32.const 0)
-        )
-
-        (export "call_double" (func $call_double))
-    )
-    "#;
-
-    let wasm_bytes = wat::parse_str(module_wat).expect("parse WAT");
-    let runtime = Runtime::new();
-    let module = runtime.load_module(&wasm_bytes).expect("load module");
-
-    let mut instance = module
-        .instantiate_with_host((), |builder| {
-            builder.interface("test")?.func_typed(
-                "double",
-                |_ctx: &mut packr::Ctx<'_, ()>, input: Value| -> Value {
-                    // Double any S64 value
-                    match input {
-                        Value::S64(n) => Value::S64(n * 2),
-                        other => other,
-                    }
-                },
-            )?;
-            Ok(())
-        })
-        .expect("instantiate");
-
-    // Use call_with_value which handles the full Graph ABI flow
-    let input = Value::S64(21);
-    let output = instance
-        .call_with_value("call_double", &input)
-        .expect("call");
-
-    assert_eq!(output, Value::S64(42)); // 21 * 2 = 42
-}
-
-#[test]
-fn test_multiple_interfaces() {
+#[tokio::test]
+async fn test_multiple_interfaces() {
     // Create a module that imports from multiple namespaces
     let module_wat = r#"
     (module
         (import "api:v1/math" "add" (func $add (param i32 i32) (result i32)))
         (import "api:v1/util" "double" (func $double (param i32 i32) (result i32)))
-        (memory (export "memory") 1)
+        (memory (export "memory") 2)
+        (func (export "__pack_alloc") (param i32) (result i32) (i32.const 0x10000))
+        (func (export "__pack_free") (param i32 i32))
 
         (func $compute (param $a i32) (param $b i32) (result i32)
             ;; double(add(a, b), 0)
@@ -158,11 +83,11 @@ fn test_multiple_interfaces() {
     "#;
 
     let wasm_bytes = wat::parse_str(module_wat).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
 
     let mut instance = module
-        .instantiate_with_host((), |builder| {
+        .instantiate_with_host_async((), |builder| {
             builder
                 .interface("api:v1/math")?
                 .func_raw("add", |_: Caller<'_, ()>, a: i32, b: i32| a + b)?;
@@ -174,16 +99,18 @@ fn test_multiple_interfaces() {
 
             Ok(())
         })
+        .await
         .expect("instantiate");
 
     let result = instance
-        .call_i32_i32_to_i32("compute", 5, 10)
+        .call_i32_i32_to_i32_async("compute", 5, 10)
+        .await
         .expect("call");
     assert_eq!(result, 30); // double(add(5, 10)) = double(15) = 30
 }
 
-#[test]
-fn test_provider_pattern() {
+#[tokio::test]
+async fn test_provider_pattern() {
     use packr::runtime::HostFunctionProvider;
 
     struct MathProvider;
@@ -202,7 +129,9 @@ fn test_provider_pattern() {
     (module
         (import "math" "add" (func $add (param i32 i32) (result i32)))
         (import "math" "mul" (func $mul (param i32 i32) (result i32)))
-        (memory (export "memory") 1)
+        (memory (export "memory") 2)
+        (func (export "__pack_alloc") (param i32) (result i32) (i32.const 0x10000))
+        (func (export "__pack_free") (param i32 i32))
 
         (func $calc (param $a i32) (param $b i32) (result i32)
             (call $mul (call $add (local.get $a) (local.get $b)) (i32.const 2))
@@ -212,64 +141,22 @@ fn test_provider_pattern() {
     "#;
 
     let wasm_bytes = wat::parse_str(module_wat).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
 
     let mut instance = module
-        .instantiate_with_host((), |builder| {
+        .instantiate_with_host_async((), |builder| {
             builder.register_provider(&MathProvider)?;
             Ok(())
         })
+        .await
         .expect("instantiate");
 
-    let result = instance.call_i32_i32_to_i32("calc", 3, 4).expect("call");
+    let result = instance
+        .call_i32_i32_to_i32_async("calc", 3, 4)
+        .await
+        .expect("call");
     assert_eq!(result, 14); // (3 + 4) * 2 = 14
-}
-
-#[test]
-fn test_backward_compatibility() {
-    // Ensure the old API still works
-    use packr::runtime::HostImports;
-
-    let module_wat = r#"
-    (module
-        (import "host" "log" (func $log (param i32 i32)))
-        (import "host" "alloc" (func $alloc (param i32) (result i32)))
-        (memory (export "memory") 1)
-
-        ;; Takes two i32 args for API compatibility, ignores them
-        (func $test (param $a i32) (param $b i32) (result i32)
-            ;; Store "test" at offset 0
-            (i32.store8 (i32.const 0) (i32.const 116))
-            (i32.store8 (i32.const 1) (i32.const 101))
-            (i32.store8 (i32.const 2) (i32.const 115))
-            (i32.store8 (i32.const 3) (i32.const 116))
-            (call $log (i32.const 0) (i32.const 4))
-
-            ;; Allocate some memory
-            (call $alloc (i32.const 100))
-        )
-        (export "test" (func $test))
-    )
-    "#;
-
-    let wasm_bytes = wat::parse_str(module_wat).expect("parse WAT");
-    let runtime = Runtime::new();
-    let module = runtime.load_module(&wasm_bytes).expect("load module");
-
-    let imports = HostImports::new();
-    let mut instance = module
-        .instantiate_with_imports(imports)
-        .expect("instantiate");
-
-    let ptr = instance.call_i32_i32_to_i32("test", 0, 0).expect("call");
-
-    // Verify log was captured
-    let logs = instance.get_logs();
-    assert_eq!(logs, vec!["test"]);
-
-    // Verify allocation happened (pointer should be >= 48KB base)
-    assert!(ptr >= 48 * 1024);
 }
 
 // ============================================================================
@@ -278,13 +165,13 @@ fn test_backward_compatibility() {
 
 #[tokio::test]
 async fn test_async_runtime_basic() {
-    use packr::AsyncRuntime;
-
     // Simple module that echoes input - guest-allocates ABI
     // (in_ptr, in_len, out_ptr_ptr, out_len_ptr) -> status
     let module_wat = r#"
     (module
-        (memory (export "memory") 1)
+        (memory (export "memory") 2)
+        (func (export "__pack_alloc") (param i32) (result i32) (i32.const 0x10000))
+        (func (export "__pack_free") (param i32 i32))
 
         ;; Output data offset
         (global $output_offset i32 (i32.const 16392))
@@ -321,8 +208,6 @@ async fn test_async_runtime_basic() {
 
 #[tokio::test]
 async fn test_func_async_registration() {
-    use packr::AsyncRuntime;
-
     // Module that calls an async host function - guest-allocates ABI
     let module_wat = r#"
     (module
@@ -414,8 +299,6 @@ async fn test_func_async_registration() {
 
 #[tokio::test]
 async fn test_async_ctx_state_access() {
-    use packr::AsyncRuntime;
-
     /// State that holds a multiplier
     #[derive(Clone)]
     struct MultiplierState {
@@ -514,8 +397,8 @@ async fn test_async_ctx_state_access() {
     assert_eq!(output, Value::S64(70));
 }
 
-#[test]
-fn test_error_handler_callback() {
+#[tokio::test]
+async fn test_error_handler_callback() {
     use packr::{HostFunctionError, HostFunctionErrorKind};
     use std::sync::{Arc, Mutex};
 
@@ -529,7 +412,9 @@ fn test_error_handler_callback() {
     let module_wat = r#"
     (module
         (import "test" "process" (func $process (param i32 i32 i32 i32) (result i32)))
-        (memory (export "memory") 1)
+        (memory (export "memory") 2)
+        (func (export "__pack_alloc") (param i32) (result i32) (i32.const 0x10000))
+        (func (export "__pack_free") (param i32 i32))
 
         ;; Write garbage data to memory and call the host function
         ;; Returns i32 result directly (new calling convention)
@@ -546,30 +431,32 @@ fn test_error_handler_callback() {
     "#;
 
     let wasm_bytes = wat::parse_str(module_wat).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
 
     let mut instance = module
-        .instantiate_with_host((), |builder| {
+        .instantiate_with_host_async((), |builder| {
             // Set custom error handler
             builder.on_error(move |err| {
                 errors_clone.lock().unwrap().push(err.clone());
             });
 
-            builder.interface("test")?.func_typed(
+            builder.interface("test")?.func_async(
                 "process",
-                |_ctx: &mut packr::Ctx<'_, ()>, input: Value| -> Value {
+                |_ctx: packr::AsyncCtx<()>, input: Value| async move {
                     // This will never be reached due to decode error
                     input
                 },
             )?;
             Ok(())
         })
+        .await
         .expect("instantiate");
 
     // Call the function that writes bad data and triggers the host call
     let result = instance
-        .call_i32_i32_to_i32("trigger_error", 0, 0)
+        .call_i32_i32_to_i32_async("trigger_error", 0, 0)
+        .await
         .expect("call");
 
     // Should return -1 (error indicator from host function)
@@ -590,196 +477,9 @@ fn test_error_handler_callback() {
 // Result Encoding Tests (Bug fix verification)
 // ============================================================================
 
-/// Test that func_typed_result encodes Ok results as Value::Result, not Value::Variant
-#[test]
-fn test_func_typed_result_encodes_as_value_result_ok() {
-    // Module that wraps a host function call - the host function uses Graph ABI
-    let module_wat = r#"
-    (module
-        (import "test" "maybe_double" (func $maybe_double (param i32 i32 i32 i32) (result i32)))
-        (memory (export "memory") 1)
-
-        (global $result_ptr_offset i32 (i32.const 16384))
-        (global $result_len_offset i32 (i32.const 16388))
-        (global $output_offset i32 (i32.const 16392))
-
-        (func $call_maybe_double (param $in_ptr i32) (param $in_len i32) (param $out_ptr_ptr i32) (param $out_len_ptr i32) (result i32)
-            (local $status i32)
-            (local $result_ptr i32)
-            (local $result_len i32)
-
-            (local.set $status
-                (call $maybe_double
-                    (local.get $in_ptr)
-                    (local.get $in_len)
-                    (global.get $result_ptr_offset)
-                    (global.get $result_len_offset)))
-
-            (if (i32.lt_s (local.get $status) (i32.const 0))
-                (then (return (local.get $status))))
-
-            (local.set $result_ptr (i32.load (global.get $result_ptr_offset)))
-            (local.set $result_len (i32.load (global.get $result_len_offset)))
-
-            (memory.copy (global.get $output_offset) (local.get $result_ptr) (local.get $result_len))
-
-            (i32.store (local.get $out_ptr_ptr) (global.get $output_offset))
-            (i32.store (local.get $out_len_ptr) (local.get $result_len))
-
-            (i32.const 0)
-        )
-
-        (export "call_maybe_double" (func $call_maybe_double))
-    )
-    "#;
-
-    let wasm_bytes = wat::parse_str(module_wat).expect("parse WAT");
-    let runtime = Runtime::new();
-    let module = runtime.load_module(&wasm_bytes).expect("load module");
-
-    let mut instance = module
-        .instantiate_with_host((), |builder| {
-            builder.interface("test")?.func_typed_result(
-                "maybe_double",
-                |_ctx: &mut packr::Ctx<'_, ()>, input: Value| -> Result<Value, Value> {
-                    // Return Ok with doubled value
-                    match input {
-                        Value::S64(n) => Ok(Value::S64(n * 2)),
-                        other => Ok(other),
-                    }
-                },
-            )?;
-            Ok(())
-        })
-        .expect("instantiate");
-
-    let input = Value::S64(21);
-    let output = instance
-        .call_with_value("call_maybe_double", &input)
-        .expect("call");
-
-    // Verify output is Value::Result with Ok variant, NOT Value::Variant
-    match output {
-        Value::Result {
-            value: Ok(inner), ..
-        } => {
-            assert_eq!(*inner, Value::S64(42)); // 21 * 2 = 42
-        }
-        Value::Variant {
-            type_name,
-            case_name,
-            ..
-        } => {
-            panic!(
-                "Expected Value::Result but got Value::Variant(type_name={}, case_name={})",
-                type_name, case_name
-            );
-        }
-        other => {
-            panic!("Expected Value::Result but got {:?}", other);
-        }
-    }
-}
-
-/// Test that func_typed_result encodes Err results as Value::Result, not Value::Variant
-#[test]
-fn test_func_typed_result_encodes_as_value_result_err() {
-    let module_wat = r#"
-    (module
-        (import "test" "maybe_double" (func $maybe_double (param i32 i32 i32 i32) (result i32)))
-        (memory (export "memory") 1)
-
-        (global $result_ptr_offset i32 (i32.const 16384))
-        (global $result_len_offset i32 (i32.const 16388))
-        (global $output_offset i32 (i32.const 16392))
-
-        (func $call_maybe_double (param $in_ptr i32) (param $in_len i32) (param $out_ptr_ptr i32) (param $out_len_ptr i32) (result i32)
-            (local $status i32)
-            (local $result_ptr i32)
-            (local $result_len i32)
-
-            (local.set $status
-                (call $maybe_double
-                    (local.get $in_ptr)
-                    (local.get $in_len)
-                    (global.get $result_ptr_offset)
-                    (global.get $result_len_offset)))
-
-            (if (i32.lt_s (local.get $status) (i32.const 0))
-                (then (return (local.get $status))))
-
-            (local.set $result_ptr (i32.load (global.get $result_ptr_offset)))
-            (local.set $result_len (i32.load (global.get $result_len_offset)))
-
-            (memory.copy (global.get $output_offset) (local.get $result_ptr) (local.get $result_len))
-
-            (i32.store (local.get $out_ptr_ptr) (global.get $output_offset))
-            (i32.store (local.get $out_len_ptr) (local.get $result_len))
-
-            (i32.const 0)
-        )
-
-        (export "call_maybe_double" (func $call_maybe_double))
-    )
-    "#;
-
-    let wasm_bytes = wat::parse_str(module_wat).expect("parse WAT");
-    let runtime = Runtime::new();
-    let module = runtime.load_module(&wasm_bytes).expect("load module");
-
-    let mut instance = module
-        .instantiate_with_host((), |builder| {
-            builder.interface("test")?.func_typed_result(
-                "maybe_double",
-                |_ctx: &mut packr::Ctx<'_, ()>, input: Value| -> Result<Value, Value> {
-                    // Return Err for negative numbers
-                    match input {
-                        Value::S64(n) if n < 0 => {
-                            Err(Value::String("negative not allowed".to_string()))
-                        }
-                        Value::S64(n) => Ok(Value::S64(n * 2)),
-                        other => Ok(other),
-                    }
-                },
-            )?;
-            Ok(())
-        })
-        .expect("instantiate");
-
-    // Pass negative number to trigger error
-    let input = Value::S64(-5);
-    let output = instance
-        .call_with_value("call_maybe_double", &input)
-        .expect("call");
-
-    // Verify output is Value::Result with Err variant, NOT Value::Variant
-    match output {
-        Value::Result {
-            value: Err(inner), ..
-        } => {
-            assert_eq!(*inner, Value::String("negative not allowed".to_string()));
-        }
-        Value::Variant {
-            type_name,
-            case_name,
-            ..
-        } => {
-            panic!(
-                "Expected Value::Result but got Value::Variant(type_name={}, case_name={})",
-                type_name, case_name
-            );
-        }
-        other => {
-            panic!("Expected Value::Result but got {:?}", other);
-        }
-    }
-}
-
 /// Test that func_async_result encodes Ok results as Value::Result, not Value::Variant
 #[tokio::test]
 async fn test_func_async_result_encodes_as_value_result_ok() {
-    use packr::AsyncRuntime;
-
     let module_wat = r#"
     (module
         (import "test" "async_maybe_double" (func $async_maybe_double (param i32 i32 i32 i32) (result i32)))
@@ -885,8 +585,6 @@ async fn test_func_async_result_encodes_as_value_result_ok() {
 /// Test that func_async_result encodes Err results as Value::Result, not Value::Variant
 #[tokio::test]
 async fn test_func_async_result_encodes_as_value_result_err() {
-    use packr::AsyncRuntime;
-
     let module_wat = r#"
     (module
         (import "test" "async_maybe_double" (func $async_maybe_double (param i32 i32 i32 i32) (result i32)))
@@ -997,19 +695,21 @@ async fn test_func_async_result_encodes_as_value_result_err() {
 // Type Inference Tests (Bug fix verification for different type sizes)
 // ============================================================================
 
-/// Test that func_typed_result correctly encodes Result<Vec<u8>, String> types
+/// Test that func_async_result correctly encodes Result<Vec<u8>, String> types
 /// even when returning Err (so we don't have an Ok value to infer from).
 ///
 /// This is the specific case from the bug report: when ok_type is List<U8> but
 /// we only have an Err value, the ok_type should still be List<U8>, not String.
-#[test]
-fn test_func_typed_result_preserves_ok_type_on_err() {
+#[tokio::test]
+async fn test_func_async_result_preserves_ok_type_on_err() {
     use packr::abi::ValueType;
 
     let module_wat = r#"
     (module
         (import "test" "fetch_bytes" (func $fetch_bytes (param i32 i32 i32 i32) (result i32)))
-        (memory (export "memory") 1)
+        (memory (export "memory") 2)
+        (func (export "__pack_alloc") (param i32) (result i32) (i32.const 0x10000))
+        (func (export "__pack_free") (param i32 i32))
 
         (global $result_ptr_offset i32 (i32.const 16384))
         (global $result_len_offset i32 (i32.const 16388))
@@ -1046,26 +746,28 @@ fn test_func_typed_result_preserves_ok_type_on_err() {
     "#;
 
     let wasm_bytes = wat::parse_str(module_wat).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
 
     let mut instance = module
-        .instantiate_with_host((), |builder| {
+        .instantiate_with_host_async((), |builder| {
             // Register function returning Result<Vec<u8>, String>
-            builder.interface("test")?.func_typed_result(
+            builder.interface("test")?.func_async_result(
                 "fetch_bytes",
-                |_ctx: &mut packr::Ctx<'_, ()>, _input: Value| -> Result<Vec<u8>, String> {
+                |_ctx: packr::AsyncCtx<()>, _input: Value| async move {
                     // Return error - we don't have an Ok value to infer from
-                    Err("Resource not found".to_string())
+                    Err::<Vec<u8>, _>("Resource not found".to_string())
                 },
             )?;
             Ok(())
         })
+        .await
         .expect("instantiate");
 
     let input = Value::String("some_url".to_string());
     let output = instance
-        .call_with_value("call_fetch", &input)
+        .call_with_value_async("call_fetch", &input)
+        .await
         .expect("call");
 
     // Verify output has correct types even though we returned Err
@@ -1091,16 +793,18 @@ fn test_func_typed_result_preserves_ok_type_on_err() {
     }
 }
 
-/// Test that func_typed_result correctly encodes Result<String, Vec<u8>> types
+/// Test that func_async_result correctly encodes Result<String, Vec<u8>> types
 /// when returning Ok (so we don't have an Err value to infer from).
-#[test]
-fn test_func_typed_result_preserves_err_type_on_ok() {
+#[tokio::test]
+async fn test_func_async_result_preserves_err_type_on_ok() {
     use packr::abi::ValueType;
 
     let module_wat = r#"
     (module
         (import "test" "process" (func $process (param i32 i32 i32 i32) (result i32)))
-        (memory (export "memory") 1)
+        (memory (export "memory") 2)
+        (func (export "__pack_alloc") (param i32) (result i32) (i32.const 0x10000))
+        (func (export "__pack_free") (param i32 i32))
 
         (global $result_ptr_offset i32 (i32.const 16384))
         (global $result_len_offset i32 (i32.const 16388))
@@ -1137,26 +841,28 @@ fn test_func_typed_result_preserves_err_type_on_ok() {
     "#;
 
     let wasm_bytes = wat::parse_str(module_wat).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
 
     let mut instance = module
-        .instantiate_with_host((), |builder| {
+        .instantiate_with_host_async((), |builder| {
             // Register function returning Result<String, Vec<u8>>
-            builder.interface("test")?.func_typed_result(
+            builder.interface("test")?.func_async_result(
                 "process",
-                |_ctx: &mut packr::Ctx<'_, ()>, _input: Value| -> Result<String, Vec<u8>> {
+                |_ctx: packr::AsyncCtx<()>, _input: Value| async move {
                     // Return success - we don't have an Err value to infer from
-                    Ok("Success!".to_string())
+                    Ok::<_, Vec<u8>>("Success!".to_string())
                 },
             )?;
             Ok(())
         })
+        .await
         .expect("instantiate");
 
     let input = Value::String("data".to_string());
     let output = instance
-        .call_with_value("call_process", &input)
+        .call_with_value_async("call_process", &input)
+        .await
         .expect("call");
 
     // Verify output has correct types even though we returned Ok
@@ -1188,8 +894,6 @@ fn test_func_typed_result_preserves_err_type_on_ok() {
 /// (Inverse of the old `pic_non_pic_module_fails_gracefully`.)
 #[tokio::test]
 async fn self_contained_loader_rejects_a_pic_module() {
-    use packr::AsyncRuntime;
-
     // A PIC-shaped module: imports env.__memory_base and does NOT own its memory.
     let module_wat = r#"
     (module
@@ -1215,13 +919,11 @@ async fn self_contained_loader_rejects_a_pic_module() {
 }
 
 /// A module that owns its memory but does NOT export packr's marshalling ABI
-/// (`__pack_alloc`/`__pack_free`) must be rejected at boot — it would otherwise
-/// limp on bounded fallback buffers and fail at first marshal. (packr's own
+/// (`__pack_alloc`/`__pack_free`) must be rejected at boot — a host
+/// function could not return to it. (packr's own
 /// contract, validated at load; distinct from the host's lifecycle contract.)
 #[tokio::test]
 async fn self_contained_loader_rejects_a_module_without_pack_alloc() {
-    use packr::AsyncRuntime;
-
     let module_wat = r#"
     (module
         (memory (export "memory") 1)
@@ -1240,5 +942,54 @@ async fn self_contained_loader_rejects_a_module_without_pack_alloc() {
     assert!(
         format!("{err}").contains("__pack_alloc"),
         "error should name the missing marshalling ABI, got: {err}"
+    );
+}
+
+/// A host function's result can be any size: it goes in a buffer from the guest's
+/// own `__pack_alloc` (status 1), not in a fixed one, which was 32 KB.
+#[tokio::test]
+async fn a_host_function_returns_more_than_32_kb() {
+    let module_wat = r#"
+    (module
+        (import "host" "big" (func $big (param i32 i32 i32 i32) (result i32)))
+        (memory (export "memory") 4)
+        (func (export "__pack_alloc") (param i32) (result i32) (i32.const 0x10000))
+        (func (export "__pack_free") (param i32 i32))
+        ;; the input is at ptr; the result's ptr and len go to 0 and 4
+        (func (export "run") (param $ptr i32) (param $len i32) (result i32)
+            (call $big (local.get $ptr) (local.get $len) (i32.const 0) (i32.const 4)))
+    )
+    "#;
+    let runtime = AsyncRuntime::new();
+    let module = runtime
+        .load_module(&wat::parse_str(module_wat).expect("parse WAT"))
+        .expect("load module");
+    let mut instance = module
+        .instantiate_with_host_async((), |builder| {
+            builder
+                .interface("host")?
+                .func_async("big", |_: packr::AsyncCtx<()>, len: i64| async move {
+                    "x".repeat(len as usize)
+                })?;
+            Ok(())
+        })
+        .await
+        .expect("instantiate");
+
+    let input = packr::abi::encode(&Value::S64(100_000)).unwrap();
+    instance.write_memory(64, &input).unwrap();
+    let status = instance
+        .call_i32_i32_to_i32_async("run", 64, input.len() as i32)
+        .await
+        .unwrap();
+    assert_eq!(status, 1, "the guest owns the buffer");
+
+    let slots = instance.read_memory(0, 8).unwrap();
+    let slot = |i: usize| u32::from_le_bytes(slots[i..i + 4].try_into().unwrap()) as usize;
+    assert_eq!(slot(0), 0x10000, "the buffer is __pack_alloc's");
+    let output = instance.read_memory(slot(0), slot(4)).unwrap();
+    assert_eq!(
+        packr::abi::decode(&output).unwrap(),
+        Value::String("x".repeat(100_000))
     );
 }

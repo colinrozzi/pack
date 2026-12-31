@@ -140,8 +140,8 @@ type definitions in the same namespace.
 ### Layer 4: Pack Linker
 
 ```rust
-impl Runtime {
-    fn instantiate(&mut self, pack: &Pack) -> Instance {
+impl AsyncRuntime {
+    async fn instantiate(&mut self, pack: &Pack) -> Instance {
         // For each import:
         //   Bind with graph-encoded ABI wrappers
 

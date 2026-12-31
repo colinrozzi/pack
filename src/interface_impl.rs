@@ -24,8 +24,8 @@
 //! ) -> Result<(), LinkerError> {
 //!     let (mut functions, _hash) = builder.interface_from_impl(interface)?;
 //!     functions
-//!         .func_typed("log", |_ctx, msg: String| println!("{msg}"))?
-//!         .func_typed("get-state", |ctx, _: ()| ctx.data().clone())?;
+//!         .func_async("log", |_ctx, msg: String| async move { println!("{msg}") })?
+//!         .func_async("get-state", |ctx, _: ()| async move { ctx.data().clone() })?;
 //!     Ok(())
 //! }
 //! ```

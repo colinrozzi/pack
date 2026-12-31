@@ -2,31 +2,34 @@
 //!
 //! Provides a flexible builder pattern for registering host functions with
 //! namespaced interfaces, supporting both raw WASM-level access and typed
-//! functions with automatic Graph ABI encoding/decoding.
+//! async functions with automatic Graph ABI encoding/decoding.
 //!
 //! # Example
 //!
 //! ```no_run
-//! use packr::Runtime;
+//! use packr::{AsyncCtx, AsyncRuntime};
+//! use std::sync::{Arc, Mutex};
 //! use wasmtime::Caller;
 //!
+//! #[derive(Clone)]
 //! struct MyState {
-//!     log: Vec<String>,
+//!     log: Arc<Mutex<Vec<String>>>,
 //! }
 //!
-//! # fn run(wasm_bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
-//! let runtime = Runtime::new();
+//! # async fn run(wasm_bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
+//! let runtime = AsyncRuntime::new();
 //! let module = runtime.load_module(&wasm_bytes)?;
-//! let instance = module.instantiate_with_host(MyState { log: vec![] }, |builder| {
+//! let state = MyState { log: Default::default() };
+//! let instance = module.instantiate_with_host_async(state, |builder| {
 //!     builder.interface("theater:simple/runtime")?
-//!         .func_typed("log", |ctx, msg: String| {
-//!             ctx.data_mut().log.push(msg);
+//!         .func_async("log", |ctx: AsyncCtx<MyState>, msg: String| async move {
+//!             ctx.data().log.lock().unwrap().push(msg);
 //!         })?
 //!         .func_raw("add", |_caller: Caller<'_, MyState>, a: i32, b: i32| -> i32 {
 //!             a + b // plain wasm values, or direct memory access
 //!         })?;
 //!     Ok(())
-//! })?;
+//! }).await?;
 //! # Ok(())
 //! # }
 //! ```
@@ -34,52 +37,12 @@
 use crate::abi::{decode, encode, PackType, Value};
 use crate::interface_impl::InterfaceImpl;
 use crate::metadata::TypeHash;
-use crate::runtime::interceptor::CallInterceptor;
-use crate::runtime::RuntimeError;
+use packr_core::CallInterceptor;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use thiserror::Error;
 use wasmtime::{Caller, Engine, Linker, Memory};
-
-/// Drive an interceptor future to completion from a sync host-function bridge.
-///
-/// `CallInterceptor` is async (so impls can apply back-pressure on slow
-/// subscribers via `.await`). The sync `func_typed` / `func_typed_result`
-/// bridges register a sync wasmtime closure, so they need to block on the
-/// interceptor future. We require a tokio multi-thread runtime to be present
-/// — `Handle::current()` panics otherwise, and `block_in_place` releases the
-/// current worker thread so the blocked future can make progress.
-fn block_on_interceptor<F: Future>(fut: F) -> F::Output {
-    let handle = tokio::runtime::Handle::current();
-    tokio::task::block_in_place(|| handle.block_on(fut))
-}
-
-// ============================================================================
-// Calling Convention Constants
-// ============================================================================
-
-/// Default input buffer offset (0-16KB)
-pub const INPUT_BUFFER_OFFSET: usize = 0;
-
-/// Offset for result pointer slot (4 bytes at 16KB)
-/// Used by new guest-allocates ABI: guest writes output ptr here
-pub const RESULT_PTR_OFFSET: usize = 16 * 1024;
-
-/// Offset for result length slot (4 bytes at 16KB + 4)
-/// Used by new guest-allocates ABI: guest writes output len here
-pub const RESULT_LEN_OFFSET: usize = 16 * 1024 + 4;
-
-// Legacy constants - kept for backward compatibility during transition
-/// Default output buffer offset (16KB) - DEPRECATED: use RESULT_PTR_OFFSET
-pub const OUTPUT_BUFFER_OFFSET: usize = 16 * 1024;
-
-/// Max size of a host-function return written to the fixed, host-owned scratch
-/// buffer (`OUTPUT_BUFFER_OFFSET+8`). Only the SYNC host-fn path uses that buffer
-/// and it lives in low memory below the PIC pack base, so this stays a
-/// conservative fail-safe. The ASYNC path guest-allocates on the heap and is
-/// UNBOUNDED — that is where theater's large returns ride.
-pub const OUTPUT_BUFFER_CAPACITY: usize = 32 * 1024;
 
 // ============================================================================
 // Error Handling Infrastructure
@@ -166,139 +129,6 @@ pub enum LinkerError {
 
     #[error("Type conversion error: {0}")]
     ConversionError(String),
-}
-
-impl From<RuntimeError> for LinkerError {
-    fn from(e: RuntimeError) -> Self {
-        LinkerError::MemoryError(e.to_string())
-    }
-}
-
-/// Context wrapper providing ergonomic access to store data and memory.
-///
-/// Used by typed host functions to access state and perform memory operations.
-pub struct Ctx<'a, T> {
-    caller: Caller<'a, T>,
-    /// The host-owned shared memory. PIC packs don't export their memory, so
-    /// the loader provides it here. `None` falls back to the exported "memory".
-    memory: Option<Memory>,
-}
-
-impl<'a, T> Ctx<'a, T> {
-    /// Create a new context from a Caller (legacy: memory via export).
-    pub fn new(caller: Caller<'a, T>) -> Self {
-        Self {
-            caller,
-            memory: None,
-        }
-    }
-
-    /// Create a context with an explicit host-owned memory (the PIC path).
-    pub fn new_with_memory(caller: Caller<'a, T>, memory: Option<Memory>) -> Self {
-        Self { caller, memory }
-    }
-
-    /// Resolve the guest linear memory: the host-owned handle if present,
-    /// otherwise the instance's exported "memory".
-    fn resolve_memory(&mut self) -> Result<Memory, LinkerError> {
-        self.memory
-            .or_else(|| {
-                self.caller
-                    .get_export("memory")
-                    .and_then(|e| e.into_memory())
-            })
-            .ok_or_else(|| LinkerError::MemoryError("no guest memory available".into()))
-    }
-
-    /// Get a reference to the store data
-    pub fn data(&self) -> &T {
-        self.caller.data()
-    }
-
-    /// Get a mutable reference to the store data
-    pub fn data_mut(&mut self) -> &mut T {
-        self.caller.data_mut()
-    }
-
-    /// Get the underlying wasmi Caller for advanced operations
-    pub fn caller(&self) -> &Caller<'a, T> {
-        &self.caller
-    }
-
-    /// Get the underlying wasmi Caller mutably
-    pub fn caller_mut(&mut self) -> &mut Caller<'a, T> {
-        &mut self.caller
-    }
-
-    /// Read a Value from WASM memory using the Graph ABI
-    pub fn read_value(&mut self, ptr: i32, len: i32) -> Result<Value, LinkerError> {
-        let memory = self.resolve_memory()?;
-
-        let ptr = ptr as usize;
-        let len = len as usize;
-        let mut buffer = vec![0u8; len];
-        memory
-            .read(&self.caller, ptr, &mut buffer)
-            .map_err(|e| LinkerError::MemoryError(e.to_string()))?;
-
-        decode(&buffer).map_err(|e| LinkerError::DecodingError(e.to_string()))
-    }
-
-    /// Write a Value to WASM memory at the specified location.
-    /// Returns the number of bytes written.
-    ///
-    /// The caller provides the output buffer location and capacity.
-    /// Returns an error if the encoded data exceeds the capacity.
-    pub fn write_value_at(
-        &mut self,
-        out_ptr: i32,
-        out_cap: i32,
-        value: &Value,
-    ) -> Result<i32, LinkerError> {
-        let bytes = encode(value).map_err(|e| LinkerError::EncodingError(e.to_string()))?;
-
-        if bytes.len() > out_cap as usize {
-            return Err(LinkerError::MemoryError(format!(
-                "output buffer too small: need {} bytes, have {} capacity",
-                bytes.len(),
-                out_cap
-            )));
-        }
-
-        let memory = self.resolve_memory()?;
-
-        memory
-            .write(&mut self.caller, out_ptr as usize, &bytes)
-            .map_err(|e| LinkerError::MemoryError(e.to_string()))?;
-
-        Ok(bytes.len() as i32)
-    }
-
-    /// Write a Value to WASM memory using the Graph ABI (legacy method).
-    /// Returns (ptr, len) of the written data.
-    ///
-    /// **Deprecated**: Prefer `write_value_at()` with explicit buffer location.
-    /// Uses a fixed offset (16KB) for backward compatibility.
-    pub fn write_value(&mut self, value: &Value) -> Result<(i32, i32), LinkerError> {
-        let out_ptr = OUTPUT_BUFFER_OFFSET as i32;
-        let out_cap = OUTPUT_BUFFER_CAPACITY as i32;
-        let len = self.write_value_at(out_ptr, out_cap, value)?;
-        Ok((out_ptr, len))
-    }
-
-    /// Read a string from WASM memory
-    pub fn read_string(&mut self, ptr: i32, len: i32) -> Result<String, LinkerError> {
-        let memory = self.resolve_memory()?;
-
-        let ptr = ptr as usize;
-        let len = len as usize;
-        let mut buffer = vec![0u8; len];
-        memory
-            .read(&self.caller, ptr, &mut buffer)
-            .map_err(|e| LinkerError::MemoryError(e.to_string()))?;
-
-        String::from_utf8(buffer).map_err(|e| LinkerError::DecodingError(e.to_string()))
-    }
 }
 
 /// Builder for registering host functions with a Linker.
@@ -412,6 +242,7 @@ impl<'a, T> HostLinkerBuilder<'a, T> {
     ///
     /// ```no_run
     /// # use packr::InterfaceImpl;
+    /// # #[derive(Clone)]
     /// # struct MyState;
     /// # fn register(builder: &mut packr::HostLinkerBuilder<'_, MyState>) -> Result<(), packr::LinkerError> {
     /// // Declare interface structure (for hashing)
@@ -422,8 +253,8 @@ impl<'a, T> HostLinkerBuilder<'a, T> {
     /// // Register implementations and get the hash
     /// let (mut iface, hash) = builder.interface_from_impl(&interface)?;
     /// iface
-    ///     .func_typed("log", |_ctx, msg: String| println!("{msg}"))?
-    ///     .func_typed("add", |_ctx, (a, b): (i32, i32)| a + b)?;
+    ///     .func_async("log", |_ctx, msg: String| async move { println!("{msg}") })?
+    ///     .func_async("add", |_ctx, (a, b): (i32, i32)| async move { a + b })?;
     ///
     /// // Use hash for compatibility checking
     /// println!("Interface hash: {hash}");
@@ -480,17 +311,10 @@ fn resolve_caller_memory<T>(
     provided.or_else(|| caller.get_export("memory").and_then(|e| e.into_memory()))
 }
 
-/// Hand a `Value` back to the guest: encode it into the reserved host-return
-/// buffer and write (ptr, len) into the caller's result slots. The buffer sits
-/// at a fixed low offset that is safe for both legacy modules (their reserved
-/// I/O region) and PIC packs (the guard region *below* the pack's
-/// `__memory_base`, so it can't corrupt pack or allocator state). Host calls
-/// are sequential — the guest reads each result before its next host call — so
-/// one buffer suffices. Bounded by `OUTPUT_BUFFER_CAPACITY`.
-///
-/// A fixed buffer (rather than a guest `__pack_alloc` call) is required because
-/// a *sync* host function cannot call a guest export in an async store.
-fn write_host_output<T>(
+/// Hand a `Value` back to the guest: encode it into a buffer from the guest's own
+/// `__pack_alloc`, so it can be any size, and write (ptr, len) into the caller's
+/// result slots. The guest owns the buffer, and frees it after decoding.
+async fn write_host_output<T: Send>(
     caller: &mut Caller<'_, T>,
     memory: Option<Memory>,
     out_ptr_ptr: i32,
@@ -498,95 +322,30 @@ fn write_host_output<T>(
     value: &Value,
 ) -> Result<(), HostFunctionErrorKind> {
     let bytes = encode(value).map_err(|e| HostFunctionErrorKind::Encode(e.to_string()))?;
+    let write_error = |e: String| HostFunctionErrorKind::MemoryWrite(e);
     let memory = resolve_caller_memory(caller, memory)
-        .ok_or_else(|| HostFunctionErrorKind::MemoryWrite("no guest memory available".into()))?;
-    if bytes.len() > OUTPUT_BUFFER_CAPACITY {
-        return Err(HostFunctionErrorKind::MemoryWrite(format!(
-            "host return {} bytes exceeds capacity {}",
-            bytes.len(),
-            OUTPUT_BUFFER_CAPACITY
-        )));
-    }
-    let data_ptr = (OUTPUT_BUFFER_OFFSET + 8) as i32;
-    memory
-        .write(&mut *caller, data_ptr as usize, &bytes)
-        .map_err(|e| HostFunctionErrorKind::MemoryWrite(e.to_string()))?;
-    memory
-        .write(&mut *caller, out_ptr_ptr as usize, &data_ptr.to_le_bytes())
-        .map_err(|e| HostFunctionErrorKind::MemoryWrite(e.to_string()))?;
-    memory
-        .write(
-            &mut *caller,
-            out_len_ptr as usize,
-            &(bytes.len() as i32).to_le_bytes(),
-        )
-        .map_err(|e| HostFunctionErrorKind::MemoryWrite(e.to_string()))?;
-    Ok(())
-}
-
-/// Async variant of [`write_host_output`]: guest-allocates the return buffer by
-/// awaiting the guest's `__pack_alloc`, so it is UNBOUNDED. theater's large
-/// returns (get-chain, wat-to-wasm, store.get, message-server responses) all go
-/// here — they are registered as async host functions, which can re-enter the
-/// guest in an async store to allocate.
-///
-/// Returns `Ok(true)` when the buffer was guest-allocated (the guest owns it and
-/// MUST free it via `__pack_free` after decoding), or `Ok(false)` when it fell
-/// back to the fixed, host-owned scratch buffer (the guest must NOT free it).
-/// The caller relays this ownership bit to the guest through the import status
-/// code so `__import_impl` frees exactly the buffers it owns.
-async fn write_host_output_async<T: Send>(
-    caller: &mut Caller<'_, T>,
-    memory: Option<Memory>,
-    out_ptr_ptr: i32,
-    out_len_ptr: i32,
-    value: &Value,
-) -> Result<bool, HostFunctionErrorKind> {
-    let bytes = encode(value).map_err(|e| HostFunctionErrorKind::Encode(e.to_string()))?;
-    let memory = resolve_caller_memory(caller, memory)
-        .ok_or_else(|| HostFunctionErrorKind::MemoryWrite("no guest memory available".into()))?;
-    // Prefer guest allocation (unbounded — theater's large returns). Fall back
-    // to the fixed reserved buffer for legacy modules that don't export
-    // `__pack_alloc` (bounded by OUTPUT_BUFFER_CAPACITY).
-    let (data_ptr, guest_allocated) = match caller
+        .ok_or_else(|| write_error("no guest memory available".into()))?;
+    let alloc = caller
         .get_export("__pack_alloc")
         .and_then(|e| e.into_func())
-    {
-        Some(f) => {
-            let typed = f
-                .typed::<i32, i32>(&*caller)
-                .map_err(|e| HostFunctionErrorKind::MemoryWrite(e.to_string()))?;
-            let ptr = typed
-                .call_async(&mut *caller, bytes.len() as i32)
-                .await
-                .map_err(|e| HostFunctionErrorKind::MemoryWrite(e.to_string()))?;
-            (ptr, true)
-        }
-        None => {
-            if bytes.len() > OUTPUT_BUFFER_CAPACITY {
-                return Err(HostFunctionErrorKind::MemoryWrite(format!(
-                    "host return {} bytes exceeds capacity {}",
-                    bytes.len(),
-                    OUTPUT_BUFFER_CAPACITY
-                )));
-            }
-            ((OUTPUT_BUFFER_OFFSET + 8) as i32, false)
-        }
-    };
-    memory
-        .write(&mut *caller, data_ptr as usize, &bytes)
-        .map_err(|e| HostFunctionErrorKind::MemoryWrite(e.to_string()))?;
-    memory
-        .write(&mut *caller, out_ptr_ptr as usize, &data_ptr.to_le_bytes())
-        .map_err(|e| HostFunctionErrorKind::MemoryWrite(e.to_string()))?;
-    memory
-        .write(
-            &mut *caller,
-            out_len_ptr as usize,
-            &(bytes.len() as i32).to_le_bytes(),
-        )
-        .map_err(|e| HostFunctionErrorKind::MemoryWrite(e.to_string()))?;
-    Ok(guest_allocated)
+        .ok_or_else(|| write_error("the guest exports no `__pack_alloc`".into()))?
+        .typed::<i32, i32>(&*caller)
+        .map_err(|e| write_error(e.to_string()))?;
+    let data_ptr = alloc
+        .call_async(&mut *caller, bytes.len() as i32)
+        .await
+        .map_err(|e| write_error(e.to_string()))?;
+    let len = bytes.len() as i32;
+    for (offset, data) in [
+        (data_ptr, &bytes[..]),
+        (out_ptr_ptr, &data_ptr.to_le_bytes()),
+        (out_len_ptr, &len.to_le_bytes()),
+    ] {
+        memory
+            .write(&mut *caller, offset as usize, data)
+            .map_err(|e| write_error(e.to_string()))?;
+    }
+    Ok(())
 }
 
 impl<T: 'static> InterfaceBuilder<'_, '_, T> {
@@ -626,332 +385,6 @@ impl<T: 'static> InterfaceBuilder<'_, '_, T> {
         Ok(self)
     }
 
-    /// Register a typed host function with automatic Graph ABI encode/decode.
-    ///
-    /// The parameter type `P` must implement `TryFrom<Value>` and the return
-    /// type `R` must implement `Into<Value>`. Use `#[derive(GraphValue)]` to
-    /// automatically implement these traits.
-    ///
-    /// The WASM function signature is `(in_ptr, in_len, out_ptr_ptr, out_len_ptr) -> status`:
-    /// - Input: in_ptr/in_len point to Graph ABI encoded input value
-    /// - Output: host writes data to OUTPUT_BUFFER_OFFSET, then writes ptr/len to the provided slots
-    /// - Returns 0 on success, -1 on error
-    ///
-    /// Errors during decode/encode are logged via the error handler (see
-    /// `HostLinkerBuilder::on_error`). On error, returns -1.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use packr::Ctx;
-    /// use packr_abi::GraphValue;
-    /// # struct MyState;
-    ///
-    /// #[derive(GraphValue)]
-    /// struct Point { x: i64, y: i64 }
-    ///
-    /// # fn register(interface: &mut packr::InterfaceBuilder<'_, '_, MyState>) -> Result<(), packr::LinkerError> {
-    /// interface.func_typed("translate", |_ctx: &mut Ctx<'_, MyState>, point: Point| {
-    ///     Point { x: point.x + 10, y: point.y + 10 }
-    /// })?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn func_typed<P, R, F>(&mut self, name: &str, func: F) -> Result<&mut Self, LinkerError>
-    where
-        P: TryFrom<Value> + 'static,
-        <P as TryFrom<Value>>::Error: std::fmt::Debug,
-        R: Into<Value> + 'static,
-        F: Fn(&mut Ctx<'_, T>, P) -> R + Send + Sync + 'static,
-    {
-        let func = Arc::new(func);
-        let error_handler = self.error_handler.clone();
-        let interceptor = self.interceptor.clone();
-        let interface_name = self.module_name.clone();
-        let func_name = name.to_string();
-        let memory = self.memory;
-
-        self.linker
-            .linker
-            .func_wrap(
-                &self.module_name,
-                name,
-                move |caller: Caller<'_, T>,
-                      in_ptr: i32,
-                      in_len: i32,
-                      out_ptr_ptr: i32,
-                      out_len_ptr: i32|
-                      -> i32 {
-                    let func = func.clone();
-                    let error_handler = error_handler.clone();
-                    let interceptor = interceptor.clone();
-                    let interface_name = interface_name.clone();
-                    let func_name = func_name.clone();
-
-                    // Helper to report errors
-                    let report = |kind: HostFunctionErrorKind| {
-                        let error = HostFunctionError {
-                            interface: interface_name.clone(),
-                            function: func_name.clone(),
-                            kind,
-                        };
-                        if let Some(handler) = &error_handler {
-                            handler(&error);
-                        } else {
-                            default_error_handler(&error);
-                        }
-                    };
-
-                    // Encode a Value and hand it back to the guest. PIC-safe:
-                    // guest-allocated buffer, no fixed output-buffer offset.
-                    let write_output = |ctx: &mut Ctx<'_, T>, value: &Value| -> i32 {
-                        match write_host_output(
-                            &mut ctx.caller,
-                            memory,
-                            out_ptr_ptr,
-                            out_len_ptr,
-                            value,
-                        ) {
-                            Ok(()) => 0,
-                            Err(kind) => {
-                                report(kind);
-                                -1
-                            }
-                        }
-                    };
-
-                    // Create context - we keep ownership throughout
-                    let mut ctx = Ctx::new_with_memory(caller, memory);
-
-                    // Read and decode input
-                    let input_value = match ctx.read_value(in_ptr, in_len) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            report(HostFunctionErrorKind::Decode(e.to_string()));
-                            return -1;
-                        }
-                    };
-
-                    // Check interceptor for short-circuit (replay)
-                    if let Some(ref interceptor) = interceptor {
-                        if let Some(recorded_output) = block_on_interceptor(
-                            interceptor.before_import(&interface_name, &func_name, &input_value),
-                        ) {
-                            block_on_interceptor(interceptor.after_import(
-                                &interface_name,
-                                &func_name,
-                                &input_value,
-                                &recorded_output,
-                            ));
-                            return write_output(&mut ctx, &recorded_output);
-                        }
-                    }
-
-                    // Clone input_value for after_import notification if interceptor exists
-                    let input_value_for_interceptor =
-                        interceptor.as_ref().map(|_| input_value.clone());
-
-                    // Convert to user type
-                    let input: P = match P::try_from(input_value) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            report(HostFunctionErrorKind::TypeConversion(format!("{:?}", e)));
-                            return -1;
-                        }
-                    };
-
-                    // Call user function
-                    let output: R = func(&mut ctx, input);
-
-                    // Convert result to Value and encode
-                    let output_value: Value = output.into();
-
-                    // Notify interceptor of completed call
-                    if let Some(ref interceptor) = interceptor {
-                        if let Some(ref iv) = input_value_for_interceptor {
-                            block_on_interceptor(interceptor.after_import(
-                                &interface_name,
-                                &func_name,
-                                iv,
-                                &output_value,
-                            ));
-                        }
-                    }
-
-                    write_output(&mut ctx, &output_value)
-                },
-            )
-            .map_err(|e| LinkerError::FunctionRegistration(e.to_string()))?;
-
-        Ok(self)
-    }
-
-    /// Register a typed host function that returns a Result.
-    ///
-    /// Both the success and error types must implement `Into<Value>`.
-    /// The result is encoded as a Pact result type:
-    /// - `Ok(value)` → `Variant { tag: 0, payload: Some(value) }`
-    /// - `Err(error)` → `Variant { tag: 1, payload: Some(error) }`
-    ///
-    /// The WASM function signature is `(in_ptr, in_len, out_ptr_ptr, out_len_ptr) -> status`.
-    /// On decode/encode errors, returns -1.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # struct MyState;
-    /// # fn register(interface: &mut packr::InterfaceBuilder<'_, '_, MyState>) -> Result<(), packr::LinkerError> {
-    /// interface.func_typed_result("parse", |_ctx, input: String| -> Result<i64, String> {
-    ///     input.parse::<i64>().map_err(|e| e.to_string())
-    /// })?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn func_typed_result<P, R, E, F>(
-        &mut self,
-        name: &str,
-        func: F,
-    ) -> Result<&mut Self, LinkerError>
-    where
-        P: TryFrom<Value> + 'static,
-        <P as TryFrom<Value>>::Error: std::fmt::Debug,
-        R: PackType + 'static,
-        E: PackType + 'static,
-        F: Fn(&mut Ctx<'_, T>, P) -> Result<R, E> + Send + Sync + 'static,
-    {
-        let func = Arc::new(func);
-        let error_handler = self.error_handler.clone();
-        let interceptor = self.interceptor.clone();
-        let interface_name = self.module_name.clone();
-        let func_name = name.to_string();
-        let memory = self.memory;
-
-        self.linker
-            .linker
-            .func_wrap(
-                &self.module_name,
-                name,
-                move |caller: Caller<'_, T>,
-                      in_ptr: i32,
-                      in_len: i32,
-                      out_ptr_ptr: i32,
-                      out_len_ptr: i32|
-                      -> i32 {
-                    let func = func.clone();
-                    let error_handler = error_handler.clone();
-                    let interceptor = interceptor.clone();
-                    let interface_name = interface_name.clone();
-                    let func_name = func_name.clone();
-
-                    // Helper to report errors
-                    let report = |kind: HostFunctionErrorKind| {
-                        let error = HostFunctionError {
-                            interface: interface_name.clone(),
-                            function: func_name.clone(),
-                            kind,
-                        };
-                        if let Some(handler) = &error_handler {
-                            handler(&error);
-                        } else {
-                            default_error_handler(&error);
-                        }
-                    };
-
-                    // Encode a Value and hand it back to the guest. PIC-safe:
-                    // guest-allocated buffer, no fixed output-buffer offset.
-                    let write_output = |ctx: &mut Ctx<'_, T>, value: &Value| -> i32 {
-                        match write_host_output(
-                            &mut ctx.caller,
-                            memory,
-                            out_ptr_ptr,
-                            out_len_ptr,
-                            value,
-                        ) {
-                            Ok(()) => 0,
-                            Err(kind) => {
-                                report(kind);
-                                -1
-                            }
-                        }
-                    };
-
-                    let mut ctx = Ctx::new_with_memory(caller, memory);
-
-                    // Read and decode input
-                    let input_value = match ctx.read_value(in_ptr, in_len) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            report(HostFunctionErrorKind::Decode(e.to_string()));
-                            return -1;
-                        }
-                    };
-
-                    // Check interceptor for short-circuit (replay)
-                    if let Some(ref interceptor) = interceptor {
-                        if let Some(recorded_output) = block_on_interceptor(
-                            interceptor.before_import(&interface_name, &func_name, &input_value),
-                        ) {
-                            block_on_interceptor(interceptor.after_import(
-                                &interface_name,
-                                &func_name,
-                                &input_value,
-                                &recorded_output,
-                            ));
-                            return write_output(&mut ctx, &recorded_output);
-                        }
-                    }
-
-                    // Clone input_value for after_import notification if interceptor exists
-                    let input_value_for_interceptor =
-                        interceptor.as_ref().map(|_| input_value.clone());
-
-                    // Convert to user type
-                    let input: P = match P::try_from(input_value) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            report(HostFunctionErrorKind::TypeConversion(format!("{:?}", e)));
-                            return -1;
-                        }
-                    };
-
-                    // Call user function
-                    let result = func(&mut ctx, input);
-
-                    // Encode result as Pact result type
-                    // Use PackType::value_type() to get correct types for both variants
-                    let output_value: Value = match result {
-                        Ok(value) => Value::Result {
-                            ok_type: R::value_type(),
-                            err_type: E::value_type(),
-                            value: Ok(Box::new(value.into())),
-                        },
-                        Err(error) => Value::Result {
-                            ok_type: R::value_type(),
-                            err_type: E::value_type(),
-                            value: Err(Box::new(error.into())),
-                        },
-                    };
-
-                    // Notify interceptor of completed call
-                    if let Some(ref interceptor) = interceptor {
-                        if let Some(ref iv) = input_value_for_interceptor {
-                            block_on_interceptor(interceptor.after_import(
-                                &interface_name,
-                                &func_name,
-                                iv,
-                                &output_value,
-                            ));
-                        }
-                    }
-
-                    write_output(&mut ctx, &output_value)
-                },
-            )
-            .map_err(|e| LinkerError::FunctionRegistration(e.to_string()))?;
-
-        Ok(self)
-    }
-
     /// Get the module/interface name
     pub fn name(&self) -> &str {
         &self.module_name
@@ -972,7 +405,8 @@ impl<T: Send + Clone + 'static> InterfaceBuilder<'_, '_, T> {
     /// **Important**: This requires an async-enabled runtime (`AsyncRuntime`).
     ///
     /// The WASM function signature is `(in_ptr, in_len, out_ptr_ptr, out_len_ptr) -> status`.
-    /// On decode/encode errors, returns -1.
+    /// The result is in a buffer from the guest's `__pack_alloc`, which the guest
+    /// frees, and the status is 1. On errors, it is -1.
     ///
     /// # Example
     ///
@@ -1028,113 +462,51 @@ impl<T: Send + Clone + 'static> InterfaceBuilder<'_, '_, T> {
                     let state = caller.data().clone();
 
                     Box::new(async move {
-                        // Helper to report errors
-                        let report = |kind: HostFunctionErrorKind| {
-                            let error = HostFunctionError {
-                                interface: interface_name.clone(),
-                                function: func_name.clone(),
-                                kind,
+                        let call = async {
+                            // Read + decode input from the guest memory.
+                            let mem = resolve_caller_memory(&mut caller, memory).ok_or_else(|| {
+                                HostFunctionErrorKind::MemoryRead("no guest memory available".into())
+                            })?;
+                            let mut buffer = vec![0u8; in_len as usize];
+                            mem.read(&caller, in_ptr as usize, &mut buffer)
+                                .map_err(|e| HostFunctionErrorKind::MemoryRead(e.to_string()))?;
+                            let input_value = decode(&buffer)
+                                .map_err(|e| HostFunctionErrorKind::Decode(e.to_string()))?;
+
+                            // An interceptor can give a recorded output instead (replay)
+                            let recorded = match &interceptor {
+                                Some(i) => i.before_import(&interface_name, &func_name, &input_value).await,
+                                None => None,
                             };
-                            if let Some(handler) = &error_handler {
-                                handler(&error);
-                            } else {
-                                default_error_handler(&error);
-                            }
-                        };
-
-                        // Read + decode input from the shared guest memory.
-                        let mem = match resolve_caller_memory(&mut caller, memory) {
-                            Some(m) => m,
-                            None => {
-                                report(HostFunctionErrorKind::MemoryRead(
-                                    "no guest memory available".to_string(),
-                                ));
-                                return -1;
-                            }
-                        };
-
-                        let mut buffer = vec![0u8; in_len as usize];
-                        if let Err(e) = mem.read(&caller, in_ptr as usize, &mut buffer) {
-                            report(HostFunctionErrorKind::MemoryRead(e.to_string()));
-                            return -1;
-                        }
-
-                        // Decode input
-                        let input_value = match decode(&buffer) {
-                            Ok(v) => v,
-                            Err(e) => {
-                                report(HostFunctionErrorKind::Decode(e.to_string()));
-                                return -1;
-                            }
-                        };
-
-                        // Check interceptor for short-circuit (replay)
-                        if let Some(ref interceptor) = interceptor {
-                            if let Some(recorded_output) = interceptor.before_import(&interface_name, &func_name, &input_value).await {
-                                interceptor.after_import(&interface_name, &func_name, &input_value, &recorded_output).await;
-                                // Hand the recorded output back to the guest.
-                                match write_host_output_async(
-                                    &mut caller,
-                                    memory,
-                                    out_ptr_ptr,
-                                    out_len_ptr,
-                                    &recorded_output,
-                                )
-                                .await
-                                {
-                                    // 1 = guest owns the buffer (must free after
-                                    // decode), 0 = host-owned fixed scratch.
-                                    Ok(guest_owned) => return i32::from(guest_owned),
-                                    Err(kind) => {
-                                        report(kind);
-                                        return -1;
-                                    }
+                            let for_interceptor = interceptor.as_ref().map(|i| (i, input_value.clone()));
+                            let output_value: Value = match recorded {
+                                Some(recorded) => recorded,
+                                None => {
+                                    let input = P::try_from(input_value).map_err(|e| {
+                                        HostFunctionErrorKind::TypeConversion(format!("{:?}", e))
+                                    })?;
+                                    func(AsyncCtx::new(state), input).await.into()
                                 }
+                            };
+                            if let Some((i, input_value)) = for_interceptor {
+                                i.after_import(&interface_name, &func_name, &input_value, &output_value).await;
                             }
-                        }
 
-                        // Clone input_value for after_import notification if interceptor exists
-                        let input_value_for_interceptor = interceptor.as_ref().map(|_| input_value.clone());
-
-                        let input: P = match P::try_from(input_value) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                report(HostFunctionErrorKind::TypeConversion(format!("{:?}", e)));
-                                return -1;
-                            }
+                            write_host_output(&mut caller, memory, out_ptr_ptr, out_len_ptr, &output_value).await
                         };
-
-                        // Create async context with cloned state
-                        let ctx = AsyncCtx::new(state);
-
-                        // Call async function
-                        let output: R = func(ctx, input).await;
-
-                        // Encode output
-                        let output_value: Value = output.into();
-
-                        // Notify interceptor of completed call
-                        if let Some(ref interceptor) = interceptor {
-                            if let Some(ref iv) = input_value_for_interceptor {
-                                interceptor.after_import(&interface_name, &func_name, iv, &output_value).await;
-                            }
-                        }
-
-                        // Encode + hand the output back to the guest (PIC-safe).
-                        match write_host_output_async(
-                            &mut caller,
-                            memory,
-                            out_ptr_ptr,
-                            out_len_ptr,
-                            &output_value,
-                        )
-                        .await
-                        {
-                            // 1 = guest owns the buffer (must free after decode),
-                            // 0 = host-owned fixed scratch.
-                            Ok(guest_owned) => i32::from(guest_owned),
+                        match call.await {
+                            // the guest owns the output buffer, and frees it
+                            Ok(()) => 1,
                             Err(kind) => {
-                                report(kind);
+                                let error = HostFunctionError {
+                                    interface: interface_name.clone(),
+                                    function: func_name.clone(),
+                                    kind,
+                                };
+                                match &error_handler {
+                                    Some(handler) => handler(&error),
+                                    None => default_error_handler(&error),
+                                }
                                 -1
                             }
                         }
@@ -1185,158 +557,21 @@ impl<T: Send + Clone + 'static> InterfaceBuilder<'_, '_, T> {
         F: Fn(AsyncCtx<T>, P) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<R, E>> + Send + 'static,
     {
-        let func = Arc::new(func);
-        let error_handler = self.error_handler.clone();
-        let interceptor = self.interceptor.clone();
-        let interface_name = self.module_name.clone();
-        let func_name = name.to_string();
-        let memory = self.memory;
-
-        self.linker
-            .linker
-            .func_wrap_async(
-                &self.module_name,
-                name,
-                move |mut caller: Caller<'_, T>,
-                      (in_ptr, in_len, out_ptr_ptr, out_len_ptr): (i32, i32, i32, i32)| {
-                    let func = func.clone();
-                    let error_handler = error_handler.clone();
-                    let interceptor = interceptor.clone();
-                    let interface_name = interface_name.clone();
-                    let func_name = func_name.clone();
-
-                    // Clone state before entering async block
-                    let state = caller.data().clone();
-
-                    Box::new(async move {
-                        // Helper to report errors
-                        let report = |kind: HostFunctionErrorKind| {
-                            let error = HostFunctionError {
-                                interface: interface_name.clone(),
-                                function: func_name.clone(),
-                                kind,
-                            };
-                            if let Some(handler) = &error_handler {
-                                handler(&error);
-                            } else {
-                                default_error_handler(&error);
-                            }
-                        };
-
-                        // Read + decode input from the shared guest memory.
-                        let mem = match resolve_caller_memory(&mut caller, memory) {
-                            Some(m) => m,
-                            None => {
-                                report(HostFunctionErrorKind::MemoryRead(
-                                    "no guest memory available".to_string(),
-                                ));
-                                return -1;
-                            }
-                        };
-
-                        let mut buffer = vec![0u8; in_len as usize];
-                        if let Err(e) = mem.read(&caller, in_ptr as usize, &mut buffer) {
-                            report(HostFunctionErrorKind::MemoryRead(e.to_string()));
-                            return -1;
-                        }
-
-                        // Decode input
-                        let input_value = match decode(&buffer) {
-                            Ok(v) => v,
-                            Err(e) => {
-                                report(HostFunctionErrorKind::Decode(e.to_string()));
-                                return -1;
-                            }
-                        };
-
-                        // Check interceptor for short-circuit (replay)
-                        if let Some(ref interceptor) = interceptor {
-                            if let Some(recorded_output) = interceptor.before_import(&interface_name, &func_name, &input_value).await {
-                                interceptor.after_import(&interface_name, &func_name, &input_value, &recorded_output).await;
-                                // Hand the recorded output back to the guest.
-                                match write_host_output_async(
-                                    &mut caller,
-                                    memory,
-                                    out_ptr_ptr,
-                                    out_len_ptr,
-                                    &recorded_output,
-                                )
-                                .await
-                                {
-                                    // 1 = guest owns the buffer (must free after
-                                    // decode), 0 = host-owned fixed scratch.
-                                    Ok(guest_owned) => return i32::from(guest_owned),
-                                    Err(kind) => {
-                                        report(kind);
-                                        return -1;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Clone input_value for after_import notification if interceptor exists
-                        let input_value_for_interceptor = interceptor.as_ref().map(|_| input_value.clone());
-
-                        let input: P = match P::try_from(input_value) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                report(HostFunctionErrorKind::TypeConversion(format!("{:?}", e)));
-                                return -1;
-                            }
-                        };
-
-                        // Create async context with cloned state
-                        let ctx = AsyncCtx::new(state);
-
-                        // Call async function
-                        let result = func(ctx, input).await;
-
-                        // Encode result as Pact result type
-                        // Use PackType::value_type() to get correct types for both variants
-                        let output_value: Value = match result {
-                            Ok(value) => Value::Result {
-                                ok_type: R::value_type(),
-                                err_type: E::value_type(),
-                                value: Ok(Box::new(value.into())),
-                            },
-                            Err(error) => Value::Result {
-                                ok_type: R::value_type(),
-                                err_type: E::value_type(),
-                                value: Err(Box::new(error.into())),
-                            },
-                        };
-
-                        // Notify interceptor of completed call
-                        if let Some(ref interceptor) = interceptor {
-                            if let Some(ref iv) = input_value_for_interceptor {
-                                interceptor.after_import(&interface_name, &func_name, iv, &output_value).await;
-                            }
-                        }
-
-                        // Encode + hand the output back to the guest (PIC-safe).
-                        match write_host_output_async(
-                            &mut caller,
-                            memory,
-                            out_ptr_ptr,
-                            out_len_ptr,
-                            &output_value,
-                        )
-                        .await
-                        {
-                            // 1 = guest owns the buffer (must free after decode),
-                            // 0 = host-owned fixed scratch.
-                            Ok(guest_owned) => i32::from(guest_owned),
-                            Err(kind) => {
-                                report(kind);
-                                -1
-                            }
-                        }
-                    })
-                },
-            )
-            .map_err(|e| LinkerError::FunctionRegistration(e.to_string()))?;
-
-        Ok(self)
+        self.func_async(name, move |ctx, input: P| {
+            let result = func(ctx, input);
+            async move {
+                // PackType::value_type() gives the types of both variants, also of
+                // the one we have no value for.
+                Value::Result {
+                    ok_type: R::value_type(),
+                    err_type: E::value_type(),
+                    value: match result.await {
+                        Ok(value) => Ok(Box::new(value.into())),
+                        Err(error) => Err(Box::new(error.into())),
+                    },
+                }
+            }
+        })
     }
 }
 
@@ -1402,6 +637,7 @@ impl<T> AsyncCtx<T> {
 ///
 /// ```
 /// use packr::{HostFunctionProvider, HostLinkerBuilder, LinkerError};
+/// # #[derive(Clone)]
 /// # struct MyState;
 ///
 /// struct LoggingProvider;
@@ -1409,7 +645,7 @@ impl<T> AsyncCtx<T> {
 /// impl HostFunctionProvider<MyState> for LoggingProvider {
 ///     fn register(&self, builder: &mut HostLinkerBuilder<'_, MyState>) -> Result<(), LinkerError> {
 ///         builder.interface("logging")?
-///             .func_typed("log", |_ctx, msg: String| println!("{msg}"))?;
+///             .func_async("log", |_ctx, msg: String| async move { println!("{msg}") })?;
 ///         Ok(())
 ///     }
 /// }
@@ -1417,57 +653,6 @@ impl<T> AsyncCtx<T> {
 pub trait HostFunctionProvider<T> {
     /// Register this provider's functions with the linker builder.
     fn register(&self, builder: &mut HostLinkerBuilder<'_, T>) -> Result<(), LinkerError>;
-}
-
-// ============================================================================
-// Default Host Provider (backward compatibility)
-// ============================================================================
-
-use crate::runtime::HostState;
-
-/// Default host function provider for backward compatibility.
-///
-/// Provides the "host" module with:
-/// - `log(ptr, len)` - Log a string message
-/// - `alloc(size) -> ptr` - Bump allocate memory
-///
-/// This provider is used internally by `instantiate_with_imports()` to maintain
-/// compatibility with existing code.
-pub struct DefaultHostProvider;
-
-impl HostFunctionProvider<HostState> for DefaultHostProvider {
-    fn register(&self, builder: &mut HostLinkerBuilder<'_, HostState>) -> Result<(), LinkerError> {
-        builder
-            .interface("host")?
-            .func_raw(
-                "log",
-                |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| {
-                    let memory = caller
-                        .get_export("memory")
-                        .and_then(|e| e.into_memory())
-                        .expect("memory export");
-
-                    let ptr = ptr as usize;
-                    let len = len as usize;
-                    let mut buffer = vec![0u8; len];
-                    memory.read(&caller, ptr, &mut buffer).expect("read memory");
-
-                    if let Ok(msg) = String::from_utf8(buffer) {
-                        caller.data().log_messages.lock().unwrap().push(msg);
-                    }
-                },
-            )?
-            .func_raw("alloc", |caller: Caller<'_, HostState>, size: i32| -> i32 {
-                let mut offset = caller.data().alloc_offset.lock().unwrap();
-                let ptr = *offset;
-                *offset += size as usize;
-                // Align to 8 bytes
-                *offset = (*offset + 7) & !7;
-                ptr as i32
-            })?;
-
-        Ok(())
-    }
 }
 
 #[cfg(test)]

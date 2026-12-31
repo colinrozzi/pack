@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Removed (BREAKING)
+
+- **The sync runtime.** `packr` is async only, as decided in
+  [engine-axis.md](docs/engine-axis.md) §4.5. A host function's result now always goes in
+  a buffer from the guest's `__pack_alloc`, so it can be any size; the fixed 32 KB
+  buffer is gone. Packs don't change, and need no rebuild. What replaces what:
+
+  | Removed | Use |
+  |---|---|
+  | `Runtime`, `CompiledModule`, `Instance` | `AsyncRuntime`, `AsyncCompiledModule`, `AsyncInstance` |
+  | `instantiate`, `instantiate_with_host` | `instantiate_async`, `instantiate_with_host_async` |
+  | `call_with_value` | `call_with_value_async` |
+  | `func_typed`, `func_typed_result`, `Ctx` | `func_async`, `func_async_result`, `AsyncCtx`. The state must be `Clone`, and the function gets a copy of it: share what it changes, such as with `Arc<Mutex<_>>` |
+  | `HostImports`, `instantiate_with_imports`, `DefaultHostProvider` | `func_raw`, for your own `host.log` and `host.alloc` |
+  | `Runtime::decode_arg`, `encode_result` | `parser::decode_with_schema`, `encode_with_schema`; `RuntimeError::SchemaError` went with them |
+  | `call_i64_i64_to_i64`, `call_i32_i32` | nothing: no pack's function has these signatures |
+
 ### Added
 
 - **`packr compose` links matching imports by itself.** `packr compose -o out.wasm
@@ -18,11 +35,20 @@
   To make them readable, `compile` adds an export to the module for each global.
   `has_export` and `export_names` leave those out, and the offsets in a trap's
   message are still those of the wasm you gave; a `wasmtime::Module` from
-  `WasmtimeEngine::compile` does list them. The older `packr::Runtime` and
-  `packr::AsyncRuntime` don't have this.
+  `WasmtimeEngine::compile` does list them. The older `packr::AsyncRuntime`
+  doesn't have this.
 
 ### Changed
 
+- **One codec and one metadata reader.** `packr::abi` and `packr::metadata` had copies of
+  `packr-abi`'s codec and hashes and `packr-core`'s reader. They now re-export them, so
+  `packr::abi::AbiError` and `packr_abi::AbiError`, for example, are one type.
+  `packr::CallInterceptor` is `packr_core::CallInterceptor`. A type that implemented both
+  traits implements it once.
+  - `packr_abi::AbiError` implements `Display` and `Error`, and `TypeHash` has
+    `Display` and `to_short_hex`, as `packr`'s had. `TypeHash::from_bytes_const` is
+    gone: `from_bytes` is `const`.
+  - `MetadataError` has a variant more, `WasmParse`: a `match` on it needs an arm.
 - **A compose manifest needs a `[[link]]` only to override.** The imports it doesn't
   link are now linked as above, where they used to stay imports of the composite. For
   only the links written down, put `auto_link = false` at the top.
@@ -57,6 +83,8 @@
 
 ### Fixed
 
+- **`packr-core` reads a pack's interfaces in the order they were written.** The order
+  changed from run to run. Only `packr`'s copy of the reader had the fix.
 - **A guest's silent failure no longer shows an earlier call's result.** When an
   export returned an error without writing its result slots, as compiled Granite's
   did for input of the wrong type, the host read the slots of an earlier call: it

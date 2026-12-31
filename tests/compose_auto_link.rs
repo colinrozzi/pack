@@ -7,7 +7,7 @@ use packr::compose::{auto_link, compose, compose_auto, Component, GraphLink};
 use packr::metadata::{
     decode_metadata_with_hashes, encode_metadata_with_hashes, find_cgrf_metadata,
 };
-use packr::runtime::Runtime;
+use packr::runtime::AsyncRuntime;
 use packr::types::{Arena, Function};
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -385,26 +385,29 @@ impl Drop for Dir {
 }
 
 /// `run(21)` is inc(double(21)).
-fn assert_runs(composite: &[u8]) {
-    let runtime = Runtime::new();
+async fn assert_runs(composite: &[u8]) {
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(composite).unwrap();
-    let mut instance = module.instantiate().unwrap();
-    let answer = instance.call_with_value("run", &Value::S64(21)).unwrap();
+    let mut instance = module.instantiate_async().await.unwrap();
+    let answer = instance
+        .call_with_value_async("run", &Value::S64(21))
+        .await
+        .unwrap();
     assert_eq!(answer, Value::S64(43));
 }
 
-#[test]
-fn the_cli_composes_wasm_files_without_a_manifest() {
+#[tokio::test]
+async fn the_cli_composes_wasm_files_without_a_manifest() {
     let dir = Dir::new("files");
     dir.write("entry.wasm", build_pack("comp-app2"));
     dir.write("a.wasm", build_pack("math-real"));
     // another file of the same name is another component
     dir.write("other/a.wasm", build_pack("comp-util"));
-    assert_runs(&dir.composite("-o out.wasm entry.wasm a.wasm other/a.wasm"));
+    assert_runs(&dir.composite("-o out.wasm entry.wasm a.wasm other/a.wasm")).await;
 }
 
-#[test]
-fn a_manifest_needs_links_only_to_override() {
+#[tokio::test]
+async fn a_manifest_needs_links_only_to_override() {
     let dir = Dir::new("manifest");
     dir.write("app.wasm", build_pack("comp-app2"));
     dir.write("math.wasm", build_pack("math-real"));
@@ -429,10 +432,10 @@ provider = "math"
 export = "double"
 "#;
     dir.write("compose.toml", components);
-    assert_runs(&dir.composite("compose.toml -o out.wasm"));
+    assert_runs(&dir.composite("compose.toml -o out.wasm")).await;
 
     dir.write("compose.toml", format!("{components}{math_link}"));
-    assert_runs(&dir.composite("compose.toml -o out.wasm"));
+    assert_runs(&dir.composite("compose.toml -o out.wasm")).await;
 
     // only the links written down
     dir.write(

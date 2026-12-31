@@ -2,18 +2,18 @@
 
 use packr::abi::{encode, Value, ValueType};
 use packr::metadata::{decode_metadata, MetadataError, TypeDesc};
-use packr::runtime::Runtime;
+use packr::runtime::AsyncRuntime;
 
 mod common;
 use common::build_pack;
 
-#[test]
-fn test_echo_metadata() {
-    let runtime = Runtime::new();
+#[tokio::test]
+async fn test_echo_metadata() {
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&build_pack("echo")).expect("load echo");
-    let mut instance = module.instantiate().expect("instantiate echo");
+    let mut instance = module.instantiate_async().await.expect("instantiate echo");
 
-    let metadata = instance.types().expect("should have metadata");
+    let metadata = instance.types().await.expect("should have metadata");
 
     // Echo has no imports
     assert!(metadata.imports().is_empty(), "echo should have no imports");
@@ -44,15 +44,18 @@ fn test_echo_metadata() {
     assert_eq!(transform_fn.results[0], TypeDesc::Value);
 }
 
-#[test]
-fn test_doubler_metadata() {
-    let runtime = Runtime::new();
+#[tokio::test]
+async fn test_doubler_metadata() {
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&build_pack("doubler"))
         .expect("load doubler");
-    let mut instance = module.instantiate().expect("instantiate doubler");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("instantiate doubler");
 
-    let metadata = instance.types().expect("should have metadata");
+    let metadata = instance.types().await.expect("should have metadata");
 
     assert!(metadata.imports().is_empty());
     assert_eq!(metadata.exports().len(), 1);
@@ -66,8 +69,8 @@ fn test_doubler_metadata() {
     assert_eq!(double_fn.results[0], TypeDesc::Value);
 }
 
-#[test]
-fn test_no_metadata() {
+#[tokio::test]
+async fn test_no_metadata() {
     // A minimal WAT module without __pack_types
     let wat = r#"
         (module
@@ -79,11 +82,11 @@ fn test_no_metadata() {
     "#;
     let wasm = wat::parse_str(wat).expect("parse wat");
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm).expect("load module");
-    let mut instance = module.instantiate().expect("instantiate");
+    let mut instance = module.instantiate_async().await.expect("instantiate");
 
-    let result = instance.types();
+    let result = instance.types().await;
     assert!(result.is_err(), "should error without __pack_types");
 
     match result.unwrap_err() {

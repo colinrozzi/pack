@@ -2,7 +2,7 @@
 //! ends the call: the function must not run in the trapped instance.
 
 use packr::abi::Value;
-use packr::runtime::{AsyncRuntime, HostImports, Runtime, RuntimeError};
+use packr::runtime::{AsyncRuntime, RuntimeError};
 
 /// Where the guest's `echo` notes that it ran.
 const RAN: usize = 32 * 1024;
@@ -35,23 +35,5 @@ async fn async_instance() {
     let module = runtime.load_module(&guest()).unwrap();
     let mut instance = module.instantiate_async().await.unwrap();
     let result = instance.call_with_value_async("echo", &Value::S64(5)).await;
-    check(result, instance.read_memory(RAN, 1).unwrap());
-}
-
-#[test]
-fn sync_instance() {
-    let runtime = Runtime::new();
-    let module = runtime.load_module(&guest()).unwrap();
-    let mut instance = module.instantiate().unwrap();
-    let result = instance.call_with_value("echo", &Value::S64(5));
-    check(result, instance.read_memory(RAN, 1).unwrap());
-}
-
-#[test]
-fn sync_instance_with_host() {
-    let runtime = Runtime::new();
-    let module = runtime.load_module(&guest()).unwrap();
-    let mut instance = module.instantiate_with_imports(HostImports::new()).unwrap();
-    let result = instance.call_with_value("echo", &Value::S64(5));
     check(result, instance.read_memory(RAN, 1).unwrap());
 }

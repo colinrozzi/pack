@@ -105,6 +105,20 @@ like (`HasShape` in `packr-abi`), so it is checked too.
 
 *Decided in building, 2026-12-29 (tickets t-2671e4, t-c8810b).*
 
+## Each format has one implementation
+
+The Graph ABI is encoded and decoded in `packr-abi`, and a pack's metadata is read in
+`packr-core`. The `packr` crate re-exports them, and adds only what they don't have.
+
+**Why:** `packr` had copies of both, so each fix had to be made twice. One wasn't: only
+`packr`'s reader kept a pack's interfaces in order, and `packr-core`'s, which Theater uses,
+changed the order on every run.
+
+**So:** when `packr` needs something a lower crate lacks, add it there and re-export it.
+`tests/one_codec.rs` doesn't compile if `packr` gets a type of its own again.
+
+*Decided in building, 2026-12-31 (ticket t-413c9d).*
+
 ## A test that can't run fails
 
 A test whose fixture won't build, or whose tool is missing, fails. It never skips quietly,

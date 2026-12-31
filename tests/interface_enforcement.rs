@@ -4,7 +4,7 @@
 
 use packr::parser::parse_interface;
 use packr::runtime::InterfaceError;
-use packr::Runtime;
+use packr::AsyncRuntime;
 
 /// A module with the correct Graph ABI signature: (i32, i32) -> i64
 const VALID_PROCESS_MODULE: &str = r#"
@@ -80,8 +80,8 @@ const MULTI_FUNCTION_MODULE: &str = r#"
 )
 "#;
 
-#[test]
-fn valid_module_passes_validation() {
+#[tokio::test]
+async fn valid_module_passes_validation() {
     let interface = parse_interface(
         r#"
         interface api {
@@ -92,17 +92,17 @@ fn valid_module_passes_validation() {
     .expect("parse interface");
 
     let wasm_bytes = wat::parse_str(VALID_PROCESS_MODULE).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
-    let mut instance = module.instantiate().expect("instantiate");
+    let mut instance = module.instantiate_async().await.expect("instantiate");
 
     // Should pass validation
     let result = instance.validate_interface(&interface);
     assert!(result.is_ok(), "Expected Ok, got {:?}", result);
 }
 
-#[test]
-fn wrong_signature_fails_validation() {
+#[tokio::test]
+async fn wrong_signature_fails_validation() {
     let interface = parse_interface(
         r#"
         interface api {
@@ -113,9 +113,9 @@ fn wrong_signature_fails_validation() {
     .expect("parse interface");
 
     let wasm_bytes = wat::parse_str(WRONG_SIGNATURE_MODULE).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
-    let mut instance = module.instantiate().expect("instantiate");
+    let mut instance = module.instantiate_async().await.expect("instantiate");
 
     let result = instance.validate_interface(&interface);
     assert!(matches!(
@@ -124,8 +124,8 @@ fn wrong_signature_fails_validation() {
     ));
 }
 
-#[test]
-fn missing_function_fails_validation() {
+#[tokio::test]
+async fn missing_function_fails_validation() {
     let interface = parse_interface(
         r#"
         interface api {
@@ -136,9 +136,9 @@ fn missing_function_fails_validation() {
     .expect("parse interface");
 
     let wasm_bytes = wat::parse_str(MISSING_FUNCTION_MODULE).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
-    let mut instance = module.instantiate().expect("instantiate");
+    let mut instance = module.instantiate_async().await.expect("instantiate");
 
     let result = instance.validate_interface(&interface);
     assert!(matches!(
@@ -147,8 +147,8 @@ fn missing_function_fails_validation() {
     ));
 }
 
-#[test]
-fn missing_memory_fails_validation() {
+#[tokio::test]
+async fn missing_memory_fails_validation() {
     let interface = parse_interface(
         r#"
         interface api {
@@ -159,16 +159,16 @@ fn missing_memory_fails_validation() {
     .expect("parse interface");
 
     let wasm_bytes = wat::parse_str(NO_MEMORY_MODULE).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
-    let mut instance = module.instantiate().expect("instantiate");
+    let mut instance = module.instantiate_async().await.expect("instantiate");
 
     let result = instance.validate_interface(&interface);
     assert!(matches!(result, Err(InterfaceError::MissingMemory)));
 }
 
-#[test]
-fn multi_function_interface_validation() {
+#[tokio::test]
+async fn multi_function_interface_validation() {
     let interface = parse_interface(
         r#"
         interface lisp {
@@ -186,16 +186,16 @@ fn multi_function_interface_validation() {
     .expect("parse interface");
 
     let wasm_bytes = wat::parse_str(MULTI_FUNCTION_MODULE).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
-    let mut instance = module.instantiate().expect("instantiate");
+    let mut instance = module.instantiate_async().await.expect("instantiate");
 
     let result = instance.validate_interface(&interface);
     assert!(result.is_ok(), "Expected Ok, got {:?}", result);
 }
 
-#[test]
-fn partial_implementation_fails_validation() {
+#[tokio::test]
+async fn partial_implementation_fails_validation() {
     let interface = parse_interface(
         r#"
         interface lisp {
@@ -209,9 +209,9 @@ fn partial_implementation_fails_validation() {
 
     // Module only has parse and eval, missing compile
     let wasm_bytes = wat::parse_str(MULTI_FUNCTION_MODULE).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
-    let mut instance = module.instantiate().expect("instantiate");
+    let mut instance = module.instantiate_async().await.expect("instantiate");
 
     let result = instance.validate_interface(&interface);
     assert!(matches!(
@@ -220,8 +220,8 @@ fn partial_implementation_fails_validation() {
     ));
 }
 
-#[test]
-fn export_block_functions_validated() {
+#[tokio::test]
+async fn export_block_functions_validated() {
     let interface = parse_interface(
         r#"
         interface api {
@@ -234,16 +234,16 @@ fn export_block_functions_validated() {
     .expect("parse interface");
 
     let wasm_bytes = wat::parse_str(VALID_PROCESS_MODULE).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
-    let mut instance = module.instantiate().expect("instantiate");
+    let mut instance = module.instantiate_async().await.expect("instantiate");
 
     let result = instance.validate_interface(&interface);
     assert!(result.is_ok(), "Expected Ok, got {:?}", result);
 }
 
-#[test]
-fn export_block_missing_function_fails() {
+#[tokio::test]
+async fn export_block_missing_function_fails() {
     let interface = parse_interface(
         r#"
         interface api {
@@ -257,9 +257,9 @@ fn export_block_missing_function_fails() {
     .expect("parse interface");
 
     let wasm_bytes = wat::parse_str(VALID_PROCESS_MODULE).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
-    let mut instance = module.instantiate().expect("instantiate");
+    let mut instance = module.instantiate_async().await.expect("instantiate");
 
     let result = instance.validate_interface(&interface);
     assert!(matches!(
@@ -268,8 +268,8 @@ fn export_block_missing_function_fails() {
     ));
 }
 
-#[test]
-fn empty_interface_always_passes() {
+#[tokio::test]
+async fn empty_interface_always_passes() {
     let interface = parse_interface(
         r#"
         interface empty {
@@ -279,9 +279,9 @@ fn empty_interface_always_passes() {
     .expect("parse interface");
 
     let wasm_bytes = wat::parse_str(VALID_PROCESS_MODULE).expect("parse WAT");
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime.load_module(&wasm_bytes).expect("load module");
-    let mut instance = module.instantiate().expect("instantiate");
+    let mut instance = module.instantiate_async().await.expect("instantiate");
 
     let result = instance.validate_interface(&interface);
     assert!(result.is_ok(), "Expected Ok, got {:?}", result);

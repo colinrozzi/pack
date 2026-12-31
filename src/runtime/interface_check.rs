@@ -62,9 +62,9 @@ fn expected_signature_for(func: &Function) -> ExpectedSignature {
 /// # Example
 ///
 /// ```no_run
-/// use packr::{parser::parse_interface, Runtime};
+/// use packr::{parser::parse_interface, AsyncRuntime};
 ///
-/// # fn run(wasm_bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
+/// # async fn run(wasm_bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
 /// let interface = parse_interface(r#"
 ///     interface api {
 ///         export api {
@@ -73,8 +73,8 @@ fn expected_signature_for(func: &Function) -> ExpectedSignature {
 ///     }
 /// "#)?;
 ///
-/// let runtime = Runtime::new();
-/// let mut instance = runtime.load_module(&wasm_bytes)?.instantiate()?;
+/// let runtime = AsyncRuntime::new();
+/// let mut instance = runtime.load_module(&wasm_bytes)?.instantiate_async().await?;
 ///
 /// // Calls this function with the instance's store
 /// instance.validate_interface(&interface)?;

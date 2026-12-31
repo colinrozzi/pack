@@ -1,9 +1,9 @@
 //! Basic WASM execution tests
 //!
-//! These tests verify that we can load and run WASM modules through the Runtime.
+//! These tests verify that we can load and run WASM modules through the runtime.
 
 use packr::abi::{Value, ValueType};
-use packr::Runtime;
+use packr::AsyncRuntime;
 
 mod common;
 use common::build_pack;
@@ -20,72 +20,71 @@ const ADD_MODULE: &str = r#"
 )
 "#;
 
-#[test]
-fn run_add_module() {
+#[tokio::test]
+async fn run_add_module() {
     // Parse WAT to WASM bytes
     let wasm_bytes = wat::parse_str(ADD_MODULE).expect("failed to parse WAT");
 
     // Create the runtime and load the module
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load module");
 
     // Instantiate and run
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // Call the add function
     let result = instance
-        .call_i32_i32_to_i32("add", 2, 3)
+        .call_i32_i32_to_i32_async("add", 2, 3)
+        .await
         .expect("failed to call add");
     assert_eq!(result, 5);
 
     // Try a few more values
-    assert_eq!(instance.call_i32_i32_to_i32("add", 0, 0).unwrap(), 0);
-    assert_eq!(instance.call_i32_i32_to_i32("add", -1, 1).unwrap(), 0);
-    assert_eq!(instance.call_i32_i32_to_i32("add", 100, 200).unwrap(), 300);
-}
-
-/// A module that uses i64 instead
-const ADD64_MODULE: &str = r#"
-(module
-    (func $add64 (param $a i64) (param $b i64) (result i64)
-        local.get $a
-        local.get $b
-        i64.add
-    )
-    (export "add64" (func $add64))
-)
-"#;
-
-#[test]
-fn run_add64_module() {
-    let wasm_bytes = wat::parse_str(ADD64_MODULE).expect("failed to parse WAT");
-
-    let runtime = Runtime::new();
-    let module = runtime
-        .load_module(&wasm_bytes)
-        .expect("failed to load module");
-    let mut instance = module.instantiate().expect("failed to instantiate");
-
-    let result = instance
-        .call_i64_i64_to_i64("add64", 1_000_000_000_000, 2_000_000_000_000)
-        .expect("failed to call add64");
-    assert_eq!(result, 3_000_000_000_000);
+    assert_eq!(
+        instance
+            .call_i32_i32_to_i32_async("add", 0, 0)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        instance
+            .call_i32_i32_to_i32_async("add", -1, 1)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        instance
+            .call_i32_i32_to_i32_async("add", 100, 200)
+            .await
+            .unwrap(),
+        300
+    );
 }
 
 /// Test calling a non-existent function
-#[test]
-fn call_missing_function() {
+#[tokio::test]
+async fn call_missing_function() {
     let wasm_bytes = wat::parse_str(ADD_MODULE).expect("failed to parse WAT");
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load module");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
-    let err = instance.call_i32_i32_to_i32("nonexistent", 1, 2);
+    let err = instance
+        .call_i32_i32_to_i32_async("nonexistent", 1, 2)
+        .await;
     assert!(err.is_err());
 }
 
@@ -131,15 +130,18 @@ const SUM_BYTES_MODULE: &str = r#"
 )
 "#;
 
-#[test]
-fn memory_read_write() {
+#[tokio::test]
+async fn memory_read_write() {
     let wasm_bytes = wat::parse_str(SUM_BYTES_MODULE).expect("failed to parse WAT");
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load module");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // Write some bytes to memory
     let data = [1u8, 2, 3, 4, 5];
@@ -149,7 +151,8 @@ fn memory_read_write() {
 
     // Call sum_bytes(0, 5) - should return 1+2+3+4+5 = 15
     let result = instance
-        .call_i32_i32_to_i32("sum_bytes", 0, 5)
+        .call_i32_i32_to_i32_async("sum_bytes", 0, 5)
+        .await
         .expect("failed to call sum_bytes");
     assert_eq!(result, 15);
 
@@ -158,15 +161,18 @@ fn memory_read_write() {
     assert_eq!(read_back, data);
 }
 
-#[test]
-fn memory_string_roundtrip() {
+#[tokio::test]
+async fn memory_string_roundtrip() {
     let wasm_bytes = wat::parse_str(SUM_BYTES_MODULE).expect("failed to parse WAT");
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load module");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // Write a string to memory
     let message = "Hello, WebAssembly!";
@@ -185,7 +191,8 @@ fn memory_string_roundtrip() {
     // Sum the bytes (just to prove the module can read our string)
     let sum: i32 = message.as_bytes().iter().map(|&b| b as i32).sum();
     let result = instance
-        .call_i32_i32_to_i32("sum_bytes", 100, message.len() as i32)
+        .call_i32_i32_to_i32_async("sum_bytes", 100, message.len() as i32)
+        .await
         .expect("failed to call sum_bytes");
     assert_eq!(result, sum);
 }
@@ -195,8 +202,8 @@ const REVERSE_MODULE: &str = r#"
 (module
     (memory (export "memory") 1)
 
-    ;; Reverse bytes from ptr to ptr+len in place
-    (func $reverse (param $ptr i32) (param $len i32)
+    ;; Reverse bytes from ptr to ptr+len in place, and return len
+    (func $reverse (param $ptr i32) (param $len i32) (result i32)
         (local $left i32)
         (local $right i32)
         (local $tmp i32)
@@ -221,20 +228,24 @@ const REVERSE_MODULE: &str = r#"
                 (br $continue)
             )
         )
+        (local.get $len)
     )
     (export "reverse" (func $reverse))
 )
 "#;
 
-#[test]
-fn memory_reverse_string() {
+#[tokio::test]
+async fn memory_reverse_string() {
     let wasm_bytes = wat::parse_str(REVERSE_MODULE).expect("failed to parse WAT");
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load module");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // Write a string
     let message = "Hello";
@@ -244,7 +255,8 @@ fn memory_reverse_string() {
 
     // Call the WASM reverse function
     instance
-        .call_i32_i32("reverse", 0, message.len() as i32)
+        .call_i32_i32_to_i32_async("reverse", 0, message.len() as i32)
+        .await
         .expect("failed to call reverse");
 
     // Read back the reversed string
@@ -285,70 +297,85 @@ const ECHO_MODULE: &str = r#"
 )
 "#;
 
-#[test]
-fn graph_abi_echo_roundtrip() {
+#[tokio::test]
+async fn graph_abi_echo_roundtrip() {
     let wasm_bytes = wat::parse_str(ECHO_MODULE).expect("failed to parse WAT");
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load module");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // Test with a simple integer
     let input = Value::S64(42);
     let output = instance
-        .call_with_value("echo", &input)
+        .call_with_value_async("echo", &input)
+        .await
         .expect("failed to call echo");
     assert_eq!(output, input);
 }
 
-#[test]
-fn graph_abi_echo_string() {
+#[tokio::test]
+async fn graph_abi_echo_string() {
     let wasm_bytes = wat::parse_str(ECHO_MODULE).expect("failed to parse WAT");
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load module");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     let input = Value::String("Hello, Graph ABI!".to_string());
     let output = instance
-        .call_with_value("echo", &input)
+        .call_with_value_async("echo", &input)
+        .await
         .expect("failed to call echo");
     assert_eq!(output, input);
 }
 
-#[test]
-fn graph_abi_echo_list() {
+#[tokio::test]
+async fn graph_abi_echo_list() {
     let wasm_bytes = wat::parse_str(ECHO_MODULE).expect("failed to parse WAT");
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load module");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     let input = Value::List {
         elem_type: ValueType::S64,
         items: vec![Value::S64(1), Value::S64(2), Value::S64(3)],
     };
     let output = instance
-        .call_with_value("echo", &input)
+        .call_with_value_async("echo", &input)
+        .await
         .expect("failed to call echo");
     assert_eq!(output, input);
 }
 
-#[test]
-fn graph_abi_echo_variant() {
+#[tokio::test]
+async fn graph_abi_echo_variant() {
     let wasm_bytes = wat::parse_str(ECHO_MODULE).expect("failed to parse WAT");
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load module");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // This is like a simple S-expression node
     let input = Value::Variant {
@@ -358,20 +385,24 @@ fn graph_abi_echo_variant() {
         payload: vec![Value::String("symbol".to_string())],
     };
     let output = instance
-        .call_with_value("echo", &input)
+        .call_with_value_async("echo", &input)
+        .await
         .expect("failed to call echo");
     assert_eq!(output, input);
 }
 
-#[test]
-fn graph_abi_echo_nested() {
+#[tokio::test]
+async fn graph_abi_echo_nested() {
     let wasm_bytes = wat::parse_str(ECHO_MODULE).expect("failed to parse WAT");
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load module");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // A nested structure like (list (sym "a") (num 42))
     let input = Value::List {
@@ -403,7 +434,8 @@ fn graph_abi_echo_nested() {
         ],
     };
     let output = instance
-        .call_with_value("echo", &input)
+        .call_with_value_async("echo", &input)
+        .await
         .expect("failed to call echo");
     assert_eq!(output, input);
 }
@@ -417,33 +449,40 @@ fn load_rust_echo_pack() -> Vec<u8> {
     build_pack("echo")
 }
 
-#[test]
-fn rust_pack_echo_roundtrip() {
+#[tokio::test]
+async fn rust_pack_echo_roundtrip() {
     let wasm_bytes = load_rust_echo_pack();
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load Rust pack");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // Test with a simple integer
     let input = Value::S64(42);
     let output = instance
-        .call_with_value("echo", &input)
+        .call_with_value_async("echo", &input)
+        .await
         .expect("failed to call echo");
     assert_eq!(output, input);
 }
 
-#[test]
-fn rust_pack_echo_complex() {
+#[tokio::test]
+async fn rust_pack_echo_complex() {
     let wasm_bytes = load_rust_echo_pack();
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load Rust pack");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // Test with a nested structure
     let input = Value::List {
@@ -467,38 +506,46 @@ fn rust_pack_echo_complex() {
     };
 
     let output = instance
-        .call_with_value("echo", &input)
+        .call_with_value_async("echo", &input)
+        .await
         .expect("failed to call echo");
     assert_eq!(output, input);
 }
 
-#[test]
-fn rust_pack_transform_doubles_s64() {
+#[tokio::test]
+async fn rust_pack_transform_doubles_s64() {
     let wasm_bytes = load_rust_echo_pack();
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load Rust pack");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // Test transform doubles S64
     let input = Value::S64(21);
     let output = instance
-        .call_with_value("transform", &input)
+        .call_with_value_async("transform", &input)
+        .await
         .expect("failed to call transform");
     assert_eq!(output, Value::S64(42));
 }
 
-#[test]
-fn rust_pack_transform_nested() {
+#[tokio::test]
+async fn rust_pack_transform_nested() {
     let wasm_bytes = load_rust_echo_pack();
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load Rust pack");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // Test transform on nested structure - doubles all S64 values
     let input = Value::List {
@@ -530,25 +577,30 @@ fn rust_pack_transform_nested() {
     };
 
     let output = instance
-        .call_with_value("transform", &input)
+        .call_with_value_async("transform", &input)
+        .await
         .expect("failed to call transform");
     assert_eq!(output, expected);
 }
 
-#[test]
-fn rust_pack_transform_preserves_strings() {
+#[tokio::test]
+async fn rust_pack_transform_preserves_strings() {
     let wasm_bytes = load_rust_echo_pack();
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load Rust pack");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // Strings should pass through unchanged
     let input = Value::String("hello world".to_string());
     let output = instance
-        .call_with_value("transform", &input)
+        .call_with_value_async("transform", &input)
+        .await
         .expect("failed to call transform");
     assert_eq!(output, input);
 }
@@ -557,39 +609,57 @@ fn rust_pack_transform_preserves_strings() {
 // Host imports tests
 // ============================================================================
 
-use packr::runtime::HostImports;
+use packr::runtime::{AsyncInstance, HostLinkerBuilder, LinkerError};
+use std::sync::{Arc, Mutex};
+use wasmtime::Caller;
 
-/// Load the Rust-compiled logger pack (uses host imports)
-fn load_rust_logger_pack() -> Vec<u8> {
-    build_pack("logger")
+type Logs = Arc<Mutex<Vec<String>>>;
+
+/// The logger pack's raw imports, `host.log` and `host.alloc`.
+fn host(builder: &mut HostLinkerBuilder<'_, Logs>) -> Result<(), LinkerError> {
+    builder
+        .interface("host")?
+        .func_raw("log", |mut caller: Caller<'_, Logs>, ptr: i32, len: i32| {
+            let memory = caller.get_export("memory").unwrap().into_memory().unwrap();
+            let mut message = vec![0; len as usize];
+            memory.read(&caller, ptr as usize, &mut message).unwrap();
+            let message = String::from_utf8(message).unwrap();
+            caller.data().lock().unwrap().push(message);
+        })?
+        .func_raw("alloc", |_: Caller<'_, Logs>, _size: i32| -> i32 {
+            panic!("only test_alloc calls it")
+        })?;
+    Ok(())
 }
 
-#[test]
-fn host_imports_logging() {
-    let wasm_bytes = load_rust_logger_pack();
+/// The logger pack, and what it logs.
+async fn logger() -> (AsyncInstance<Logs>, Logs) {
+    let logs = Logs::default();
+    let runtime = AsyncRuntime::new();
+    let module = runtime.load_module(&build_pack("logger")).expect("load");
+    let instance = module
+        .instantiate_with_host_async(logs.clone(), host)
+        .await
+        .expect("instantiate");
+    (instance, logs)
+}
 
-    let runtime = Runtime::new();
-    let module = runtime
-        .load_module(&wasm_bytes)
-        .expect("failed to load logger pack");
-
-    // Instantiate with host imports
-    let imports = HostImports::new();
-    let mut instance = module
-        .instantiate_with_imports(imports)
-        .expect("failed to instantiate with imports");
+#[tokio::test]
+async fn host_imports_logging() {
+    let (mut instance, logs) = logger().await;
 
     // Call process with a value - this should log messages
     let input = Value::S64(42);
     let output = instance
-        .call_with_value("process", &input)
+        .call_with_value_async("process", &input)
+        .await
         .expect("failed to call process");
 
     // The transform doubles S64 values
     assert_eq!(output, Value::S64(84));
 
     // Check that we captured log messages
-    let logs = instance.get_logs();
+    let logs = logs.lock().unwrap();
     assert!(!logs.is_empty(), "Expected log messages");
 
     // Verify specific log messages
@@ -607,30 +677,21 @@ fn host_imports_logging() {
     );
 }
 
-#[test]
-fn host_imports_logging_with_string() {
-    let wasm_bytes = load_rust_logger_pack();
-
-    let runtime = Runtime::new();
-    let module = runtime
-        .load_module(&wasm_bytes)
-        .expect("failed to load logger pack");
-
-    let imports = HostImports::new();
-    let mut instance = module
-        .instantiate_with_imports(imports)
-        .expect("failed to instantiate with imports");
+#[tokio::test]
+async fn host_imports_logging_with_string() {
+    let (mut instance, logs) = logger().await;
 
     // Call with a string value
     let input = Value::String("test message".to_string());
     let output = instance
-        .call_with_value("process", &input)
+        .call_with_value_async("process", &input)
+        .await
         .expect("failed to call process");
 
     // Strings pass through unchanged
     assert_eq!(output, input);
 
-    let logs = instance.get_logs();
+    let logs = logs.lock().unwrap();
     assert!(
         logs.iter().any(|m| m.contains("got String")),
         "Expected String type log"
@@ -641,19 +702,9 @@ fn host_imports_logging_with_string() {
     );
 }
 
-#[test]
-fn host_imports_transform_nested() {
-    let wasm_bytes = load_rust_logger_pack();
-
-    let runtime = Runtime::new();
-    let module = runtime
-        .load_module(&wasm_bytes)
-        .expect("failed to load logger pack");
-
-    let imports = HostImports::new();
-    let mut instance = module
-        .instantiate_with_imports(imports)
-        .expect("failed to instantiate with imports");
+#[tokio::test]
+async fn host_imports_transform_nested() {
+    let (mut instance, logs) = logger().await;
 
     // Test with a list of S64 values
     let input = Value::List {
@@ -667,53 +718,17 @@ fn host_imports_transform_nested() {
     };
 
     let output = instance
-        .call_with_value("process", &input)
+        .call_with_value_async("process", &input)
+        .await
         .expect("failed to call process");
 
     assert_eq!(output, expected);
 
     // Verify logging happened
-    let logs = instance.get_logs();
+    let logs = logs.lock().unwrap();
     assert!(
         logs.iter().any(|m| m.contains("got List")),
         "Expected List type log"
-    );
-}
-
-#[test]
-fn host_imports_clear_logs() {
-    let wasm_bytes = load_rust_logger_pack();
-
-    let runtime = Runtime::new();
-    let module = runtime
-        .load_module(&wasm_bytes)
-        .expect("failed to load logger pack");
-
-    let imports = HostImports::new();
-    let mut instance = module
-        .instantiate_with_imports(imports)
-        .expect("failed to instantiate with imports");
-
-    // First call
-    let input = Value::S64(1);
-    let _ = instance.call_with_value("process", &input).unwrap();
-
-    let logs1 = instance.get_logs();
-    assert!(!logs1.is_empty());
-
-    // Clear logs
-    instance.clear_logs();
-    assert!(instance.get_logs().is_empty(), "Logs should be cleared");
-
-    // Second call
-    let _ = instance.call_with_value("process", &input).unwrap();
-    let logs2 = instance.get_logs();
-    assert!(!logs2.is_empty());
-
-    // Should only have logs from second call
-    assert!(
-        logs2.len() < logs1.len() * 2,
-        "Should only have logs from second call"
     );
 }
 
@@ -803,15 +818,18 @@ mod sexpr {
     }
 }
 
-#[test]
-fn sexpr_eval_simple_addition() {
+#[tokio::test]
+async fn sexpr_eval_simple_addition() {
     let wasm_bytes = load_rust_sexpr_pack();
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load sexpr pack");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // (+ 1 2 3) => 6
     let input = sexpr::list(vec![
@@ -822,21 +840,25 @@ fn sexpr_eval_simple_addition() {
     ]);
 
     let output = instance
-        .call_with_value("evaluate", &input)
+        .call_with_value_async("evaluate", &input)
+        .await
         .expect("failed to call evaluate");
 
     assert_eq!(output, sexpr::num(6));
 }
 
-#[test]
-fn sexpr_eval_nested_arithmetic() {
+#[tokio::test]
+async fn sexpr_eval_nested_arithmetic() {
     let wasm_bytes = load_rust_sexpr_pack();
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load sexpr pack");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // (* (+ 2 3) (- 10 4)) => 5 * 6 = 30
     let input = sexpr::list(vec![
@@ -846,41 +868,49 @@ fn sexpr_eval_nested_arithmetic() {
     ]);
 
     let output = instance
-        .call_with_value("evaluate", &input)
+        .call_with_value_async("evaluate", &input)
+        .await
         .expect("failed to call evaluate");
 
     assert_eq!(output, sexpr::num(30));
 }
 
-#[test]
-fn sexpr_eval_comparison() {
+#[tokio::test]
+async fn sexpr_eval_comparison() {
     let wasm_bytes = load_rust_sexpr_pack();
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load sexpr pack");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // (< 5 10) => true
     let input = sexpr::list(vec![sexpr::sym("<"), sexpr::num(5), sexpr::num(10)]);
 
     let output = instance
-        .call_with_value("evaluate", &input)
+        .call_with_value_async("evaluate", &input)
+        .await
         .expect("failed to call evaluate");
 
     assert_eq!(output, sexpr::boolean(true));
 }
 
-#[test]
-fn sexpr_eval_if_true() {
+#[tokio::test]
+async fn sexpr_eval_if_true() {
     let wasm_bytes = load_rust_sexpr_pack();
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load sexpr pack");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // (if (> 10 5) 42 0) => 42
     let input = sexpr::list(vec![
@@ -891,21 +921,25 @@ fn sexpr_eval_if_true() {
     ]);
 
     let output = instance
-        .call_with_value("evaluate", &input)
+        .call_with_value_async("evaluate", &input)
+        .await
         .expect("failed to call evaluate");
 
     assert_eq!(output, sexpr::num(42));
 }
 
-#[test]
-fn sexpr_eval_if_false() {
+#[tokio::test]
+async fn sexpr_eval_if_false() {
     let wasm_bytes = load_rust_sexpr_pack();
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load sexpr pack");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // (if (< 10 5) 42 0) => 0
     let input = sexpr::list(vec![
@@ -916,21 +950,25 @@ fn sexpr_eval_if_false() {
     ]);
 
     let output = instance
-        .call_with_value("evaluate", &input)
+        .call_with_value_async("evaluate", &input)
+        .await
         .expect("failed to call evaluate");
 
     assert_eq!(output, sexpr::num(0));
 }
 
-#[test]
-fn sexpr_eval_list_operations() {
+#[tokio::test]
+async fn sexpr_eval_list_operations() {
     let wasm_bytes = load_rust_sexpr_pack();
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load sexpr pack");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // (car (list 1 2 3)) => 1
     let input = sexpr::list(vec![
@@ -944,21 +982,25 @@ fn sexpr_eval_list_operations() {
     ]);
 
     let output = instance
-        .call_with_value("evaluate", &input)
+        .call_with_value_async("evaluate", &input)
+        .await
         .expect("failed to call evaluate");
 
     assert_eq!(output, sexpr::num(1));
 }
 
-#[test]
-fn sexpr_eval_length() {
+#[tokio::test]
+async fn sexpr_eval_length() {
     let wasm_bytes = load_rust_sexpr_pack();
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load sexpr pack");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // (length (list 1 2 3 4 5)) => 5
     let input = sexpr::list(vec![
@@ -974,21 +1016,25 @@ fn sexpr_eval_length() {
     ]);
 
     let output = instance
-        .call_with_value("evaluate", &input)
+        .call_with_value_async("evaluate", &input)
+        .await
         .expect("failed to call evaluate");
 
     assert_eq!(output, sexpr::num(5));
 }
 
-#[test]
-fn sexpr_eval_complex_expression() {
+#[tokio::test]
+async fn sexpr_eval_complex_expression() {
     let wasm_bytes = load_rust_sexpr_pack();
 
-    let runtime = Runtime::new();
+    let runtime = AsyncRuntime::new();
     let module = runtime
         .load_module(&wasm_bytes)
         .expect("failed to load sexpr pack");
-    let mut instance = module.instantiate().expect("failed to instantiate");
+    let mut instance = module
+        .instantiate_async()
+        .await
+        .expect("failed to instantiate");
 
     // (if (and (> 10 5) (< 3 7))
     //     (+ (* 2 3) (/ 10 2))
@@ -1010,7 +1056,8 @@ fn sexpr_eval_complex_expression() {
     ]);
 
     let output = instance
-        .call_with_value("evaluate", &input)
+        .call_with_value_async("evaluate", &input)
+        .await
         .expect("failed to call evaluate");
 
     assert_eq!(output, sexpr::num(11));

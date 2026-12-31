@@ -82,8 +82,8 @@ fn run(dir: &Path, commands: &str) -> String {
     String::from_utf8(output.stdout).expect("utf-8 output")
 }
 
-#[test]
-fn getting_started_works() {
+#[tokio::test]
+async fn getting_started_works() {
     let dir = TempDir::new("readme");
     let mut printed = String::new();
 
@@ -112,7 +112,10 @@ fn getting_started_works() {
     }
 
     let wasm = std::fs::read(dir.0.join("composite.wasm")).expect("the composite");
-    assert_eq!(host::call_run(&wasm).expect("call run"), Value::S64(41));
+    assert_eq!(
+        host::call_run(&wasm).await.expect("call run"),
+        Value::S64(41)
+    );
 }
 
 #[test]
