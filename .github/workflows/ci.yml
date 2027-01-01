@@ -17,17 +17,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: DeterminateSystems/nix-installer-action@main
-
-      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - uses: ./.github/actions/nix
+        with:
+          cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
 
       # The embedded allocator (assets/pack_alloc_module.wasm) is a committed
       # asset, so compilation/lint need no wasm build here.
       - name: Check
-        run: nix develop --command cargo check --workspace
+        run: nix develop .#ci --command tools/ci-cargo.sh check --workspace
 
       - name: Clippy
-        run: nix develop --command cargo clippy --workspace -- -D warnings
+        run: nix develop .#ci --command tools/ci-cargo.sh clippy --workspace -- -D warnings
 
       - name: Format
         run: nix develop --command cargo fmt --all -- --check
@@ -38,19 +38,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: DeterminateSystems/nix-installer-action@main
-
-      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - uses: ./.github/actions/nix
+        with:
+          cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
 
       - name: Test
-        run: nix develop --command cargo test --workspace
+        run: nix develop .#ci --command tools/ci-cargo.sh test --workspace
 
       # Their panic handler needs a target without std. `--workspace` runs the rest.
       - name: Guest doc examples (wasm32)
-        run: nix develop --command cargo test --doc -p packr-guest --target wasm32-unknown-unknown
+        run: nix develop .#ci --command tools/ci-cargo.sh test --doc -p packr-guest --target wasm32-unknown-unknown
 
       - name: Derive tests
-        run: nix develop --command cargo test -p packr-abi --features derive
+        run: nix develop .#ci --command tools/ci-cargo.sh test -p packr-abi --features derive
 
   web:
     name: Browser backend
@@ -58,14 +58,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: DeterminateSystems/nix-installer-action@main
-
-      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - uses: ./.github/actions/nix
+        with:
+          cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
 
       # packr-web is a workspace member, but its code and tests only mean
       # anything on wasm32. The dev shell's runner executes the tests in Node.
       - name: Clippy (wasm32)
-        run: nix develop --command cargo clippy -p packr-web --target wasm32-unknown-unknown --all-targets -- -D warnings
+        run: nix develop .#ci --command tools/ci-cargo.sh clippy -p packr-web --target wasm32-unknown-unknown --all-targets -- -D warnings
 
       - name: Test (wasm32, in Node)
-        run: nix develop --command cargo test -p packr-web --target wasm32-unknown-unknown
+        run: nix develop .#ci --command tools/ci-cargo.sh test -p packr-web --target wasm32-unknown-unknown

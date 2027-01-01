@@ -4,13 +4,14 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
+    crane.url = "github:ipetkov/crane";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
-  outputs = { self, nixpkgs, flake-utils, rust-overlay }:
+  outputs = { self, nixpkgs, flake-utils, rust-overlay, crane }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         overlays = [ (import rust-overlay) ];
@@ -42,6 +43,50 @@
           pkg-config
         ];
 
+        # What CI's cargo commands compile that isn't this repo's: every dependency, built by those
+        # same commands over empty crates. It changes with the Cargo.tomls, Cargo.lock and the
+        # toolchain, not with the code. `nix develop .#ci` has it as $CI_DEPS, and
+        # tools/ci-cargo.sh puts it in target/.
+        craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
+        manifests = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.intersection
+            (pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./tests ./examples ./crates ])
+            (pkgs.lib.fileset.fileFilter (f: f.hasExt "toml" || f.hasExt "lock" || f.hasExt "rs") ./.);
+        };
+        ciDeps = pkgs.stdenv.mkDerivation {
+          name = "pack-ci-deps";
+          src = craneLib.mkDummySrc { src = manifests; };
+          inherit buildInputs;
+          nativeBuildInputs = nativeBuildInputs ++ [ pkgs.zstd ];
+          vendor = craneLib.vendorCargoDeps { src = manifests; };
+          buildPhase = ''
+            runHook preBuild
+            # A build script can name a file by its path here, and cargo then looks whether it is
+            # still there: so target/ is made where it stays
+            export CARGO_HOME=$PWD/cargo-home CARGO_TARGET_DIR=$out/target
+            mkdir -p $CARGO_HOME
+            cp $vendor/config.toml $CARGO_HOME/
+            cargo check --locked --workspace
+            cargo test --locked --no-run --workspace
+            cargo test --locked --no-run -p packr-abi --features derive
+            cargo build --locked -p packr-guest --target wasm32-unknown-unknown
+            cargo clippy --locked -p packr-web --target wasm32-unknown-unknown --all-targets
+            cargo test --locked --no-run -p packr-web --target wasm32-unknown-unknown
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            cp $vendor/config.toml $out/
+            # without what the empty crates made
+            find $out/target \( -name 'packr*' -o -name 'libpackr*' \) -prune -exec rm -rf {} +
+            tar -C $out/target -c . | zstd -T0 -10 -o $out/target.tar.zst
+            find $out/target -type f -not -path "*/build/*/out/*" -delete
+            find $out/target -type d -empty -delete
+            runHook postInstall
+          '';
+          dontFixup = true;
+        };
       in
       {
         devShells.default = pkgs.mkShell {
@@ -80,6 +125,12 @@
             echo "  nix run .#release -- patch           - Bump version, create release PR"
           '';
         };
+
+        # The dev shell, and the dependencies compiled: tools/ci-cargo.sh puts them in target/
+        devShells.ci = self.devShells.${system}.default.overrideAttrs (old: {
+          nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.zstd ];
+          CI_DEPS = "${ciDeps}";
+        });
 
         packages.default = pkgs.rustPlatform.buildRustPackage {
           pname = "packr";
